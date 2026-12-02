@@ -1,0 +1,14 @@
+{
+  "name": "gwent-session-store",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Partitioned and replicated key-value store for gwent-multiplayer sessions",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
