@@ -1,0 +1,317 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+
+\makeatletter
+\newcommand*\titleheader[1]{\gdef\@titleheader{#1}}
+\AtBeginDocument{%
+  \let\st@red@title\@title
+  \def\@title{%
+    \bgroup\normalfont\large\centering\@titleheader\par\egroup
+    \vskip0.5em\st@red@title}
+}
+\makeatother
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% GENERAL DOCUMENT & VISUAL STANDARDS:
+% - Target Length: 6 to 8 pages in standard IEEE two-column format (including references).
+% - Core Focus: System Design & Component Research. Beyond building a functional distributed system, dedicate analytical depth to researching, comparing, and empirically evaluating design alternatives for a critical subsystem component (e.g., consensus variant, partitioning strategy, replication quorum, load-balancing policy, or failure detector).
+% - Figure Discipline: Keep figures compact and space-efficient (typically 0.5\columnwidth to 0.65\columnwidth; avoid wide figures that waste vertical space). Inside every diagram and plot, use a VERY LARGE font size (14pt–18pt equivalent at final scale) so labels, axes, and legends remain effortlessly readable despite the compact footprint.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% FILL YOUR PROJECT TITLE
+\title{Never Lose a Move: A Partitioned, Replicated Session Store with Client-Assisted Durability for Turn-Based Multiplayer Games}
+
+\titleheader{2026 Distributed Systems PS/UE}
+
+% FILL PROJECT AUTHORS HERE
+\author{\IEEEauthorblockN{Dominique Manuel Ciech}
+\IEEEauthorblockA{dominique.ciech@student.uibk.ac.at}
+\and
+\IEEEauthorblockN{Tom Beier}
+\IEEEauthorblockA{tom.beier@student.uibk.ac.at}
+\and
+\IEEEauthorblockN{Stefan Hasler}
+\IEEEauthorblockA{s.hasler@student.uibk.ac.at}
+}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+% WRITING & DRAFTING GUIDELINES:
+% - Keep between 150 and 200 words. Write this section last.
+% - Structure in four clear sentences:
+%   1. Context & Problem: What distributed systems challenge and design trade-off does this project address?
+%   2. Proposed System & Component Research: What system did you build, and which architectural component/design alternatives did you investigate?
+%   3. Key Mechanisms: Highlight 1-2 core implementation features (e.g., replication, sharding, leader election, adaptive batching).
+%   4. Quantitative Results: State concrete empirical findings comparing your component variants (e.g., throughput in ops/sec, p99 latency, failover recovery time).
+% - Grounding rule: Cite only metrics actually measured in the evaluation; avoid unsupported superlatives.
+The server of the open-source browser game gwent-multiplayer keeps all running matches in the memory of a single process, so a crash ends every match.
+We split this server into stateless gateways that relay moves and a partitioned, replicated key-value store that holds the session state, built from scratch on a consistent-hashing ring with three replicas per key and a per-request write quorum.
+Our research question is how many server-side replicas a turn-based game has to wait for before a move counts as committed.
+We compare strict quorum replication, which waits for two of three replicas, with client-assisted durability, which commits after one replica and lets both players' browsers keep the move until a second replica has stored it.
+[Results will be added in MS5.]
+\end{abstract}
+
+\begin{IEEEkeywords}
+% Replace with 4 to 6 standard IEEE terms separated by commas (e.g., Distributed Systems, System Design, Fault Tolerance, Consensus Algorithms, Performance Evaluation).
+distributed systems, system design, fault tolerance, scalability, performance evaluation
+\end{IEEEkeywords}
+
+\section{Introduction}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Multiplayer games are a good example of interactive distributed applications: every player action must reach the opponent quickly, and the shared match state should survive the failure of the machine that currently hosts it.
+Simple game servers, such as the open-source one we build on~\cite{gwentmultiplayer}, however, keep their match state in the memory of a single process.
+This is simple and fast, but turns the server into a single point of failure.
+
+Our starting point is \emph{gwent-multiplayer}~\cite{gwentmultiplayer}, a browser remake of the card game Gwent from \emph{The Witcher~3}.
+The game rules run entirely in the two players' browsers; a Node.js server only pairs players via a four-character session code and relays every message from one player to the other over WebSockets.
+All sessions live in a single in-memory object, and a disconnected player is given 20\,s to reconnect before the session is deleted.
+Consequently, the server cannot be replicated or scaled out: two players connected to different server instances cannot find each other, and a server crash loses all sessions.
+
+The original server does two jobs at once: it forwards messages between the two players, and it stores all session data in its memory.
+We split these two jobs between separate components (Fig.~\ref{fig:arch}).
+\emph{Gateways} only forward messages and hold no session data of their own; they are therefore \emph{stateless}, and after a gateway crash the players simply reconnect to another gateway.
+The session data itself is kept in a \emph{partitioned and replicated key-value store}.
+A key-value store maps a key (here: a session code) to a value (here: session metadata and the ordered log of moves).
+\emph{Partitioning} spreads keys over several nodes so that capacity grows with the cluster~\cite{karger1997consistent}; \emph{replication} keeps several copies of every key so that the data survives node crashes~\cite{decandia2007dynamo}.
+Replication immediately raises the question of how many copies must confirm a write before the client is told that it succeeded; this number is the \emph{write quorum}~\cite{gifford1979weighted}.
+With three copies, a write quorum of two makes every acknowledged move survive a single crash, but every move has to wait for a second replica; a write quorum of one is fast but may lose acknowledged moves.
+PACELC~\cite{abadi2012pacelc} describes exactly this situation: even when the network works normally, a replicated system has to choose between lower latency and stronger consistency.
+The choice of the write quorum is this trade-off.
+
+Turn-based games have a property that general-purpose stores cannot use: both browsers receive every move and apply it to their local game state.
+If the clients additionally keep each move until the store has replicated it, the two players act as temporary copies of the move.
+We ask whether these client-side copies can replace part of the server-side write quorum, so that a move can be confirmed after one replica without becoming less safe.
+
+Our contributions are:
+\begin{itemize}
+    \item a partitioned and replicated key-value store, implemented from scratch, with consistent hashing, tunable read and write quorums, read repair, hinted hand-off and redistribution of keys when nodes join or leave;
+    \item a redesign of the original game server into stateless gateways with sequence-numbered moves and resumable sessions;
+    \item \emph{client-assisted durability}, a replication variant that confirms moves after one replica and uses client-side buffers as temporary copies, compared experimentally with strict quorum replication.
+\end{itemize}
+
+Section~\ref{sec:related} discusses related work.
+Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
+The remaining sections describe the planned implementation and evaluation; they will be completed in the later milestones.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=0.62\columnwidth]{figures/architecture.pdf}}
+\caption{Architecture. Both players of a session are connected to the same stateless gateway; after a gateway crash they resume on any other gateway. Session state lives in the replicated key-value store (researched component, highlighted).}
+\label{fig:arch}
+\end{figure}
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Work}\label{sec:related}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\textbf{Partitioning.} Consistent hashing~\cite{karger1997consistent} places nodes and keys on a hash ring and assigns each key to the next node clockwise, so that a membership change only moves the keys of one ring segment.
+Dynamo~\cite{decandia2007dynamo} adds \emph{virtual nodes} (several ring positions per physical node) to balance load; we adopt both.
+
+\textbf{Quorum replication.} Gifford's weighted voting~\cite{gifford1979weighted} introduced read and write quorums whose overlap ($R+W>N$) guarantees that a read sees the latest acknowledged write.
+Dynamo~\cite{decandia2007dynamo} lets the application choose $N$, $R$ and $W$, and uses read repair and hinted hand-off to bring replicas up to date after failures; this leaderless design is our baseline.
+PACELC~\cite{abadi2012pacelc} explains why such systems offer weak settings at all: a smaller quorum gives up consistency in exchange for lower latency, also when no partition occurs.
+
+\textbf{Difference to our work.} General-purpose stores treat clients as stateless.
+Our variant uses the game clients as part of the durability argument.
+This only works because in a turn-based game both clients receive every move, so a move that is missing on the server side can be restored from either player.
+
+\section{System Design and Component Research}\label{sec:design}
+
+\subsection{System Model and Assumptions}
+
+The system assumes a partially synchronous network. Messages may be delayed, lost, or reordered, and network partitions may occur but are expected to eventually heal.
+
+The system considers crash failures but no Byzantine behaviour. Storage nodes can crash and recover their state using a write-ahead log. Gateways do not store persistent session data and may fail at any time. Clients may also disconnect or reload their browsers.
+
+Each session consists of two players exchanging small messages over approximately 10--30 minutes. The main consistency goal is to deliver every acknowledged move to both players exactly once and in the correct order, even after failures.
+
+\subsection{Overall Architecture and Protocol}
+
+The system consists of three main components: browser clients, stateless gateways, and a partitioned and replicated key-value store.
+
+The game logic remains in the browser. The client session layer adds sequence numbers to outgoing messages and temporarily stores unacknowledged moves. This allows clients to provide missing moves when reconnecting.
+
+Gateways are based on the original Node.js server. They handle player connections and forward game messages. Both players of a session connect to the same gateway, selected using the session code. Since only this gateway writes the move log of the session, the moves of a session are ordered without a consensus protocol.
+
+The storage layer consists of nodes organised in a consistent-hashing ring. Each key is stored on three replicas ($N=3$). Gateways can send requests to any storage node, which coordinates the operation with the responsible replicas. The store also uses read repair and hinted handoff to keep replicas up to date when nodes fail or recover.
+
+\subsection{State Model}
+
+The system stores three types of data:
+
+\begin{itemize}
+    \item \textbf{Session data:} Stores the players, session status, creation time, and other session information.
+    \item \textbf{Move log:} Stores all moves with their sequence numbers, sender, and message content.
+    \item \textbf{Player data:} Stores the player's current session and last activity.
+\end{itemize}
+
+Sequence numbers ensure that moves can be retrieved and processed in the correct order. Each stored value also has a version consisting of an owner epoch and a counter. This helps replicas identify the newest version when values conflict.
+
+Finished sessions expire after a configured time. Tombstones are used to represent deleted data until they can safely be removed.
+
+\subsection{Availability and Resilience Goals}
+
+The goals follow the non-functional requirements of a partitioned and replicated key-value store, applied to game sessions:
+
+\begin{itemize}
+    \item \textbf{Consistency vs.\ latency:} The number of replicas that must answer a read or write can be set per request. We measure how move commit latency, the freshness of the move log read on resume, and availability change between these settings.
+    \item \textbf{Fault tolerance and recovery:} The crash of a single store node or gateway, or a temporary network problem, must not cause the permanent loss of an acknowledged move. Replicas that diverged during a failure are brought up to date after recovery through read repair and hinted hand-off.
+    \item \textbf{Scalability:} Throughput and storage capacity grow when store nodes are added. When a node joins or leaves, only the keys of the affected ring segments are moved, sessions stay available during the redistribution, and virtual nodes prevent single nodes from becoming hotspots.
+\end{itemize}
+
+Concrete target values will be set after the first measurements in MS2.
+
+\subsection{Interface Contracts}
+
+The system uses WebSocket/JSON communication between clients and gateways and HTTP/JSON communication between gateways and the store.
+
+\paragraph{Client--Gateway (WebSocket/JSON)}
+
+The existing game messages are retained. Additional messages support move acknowledgement and session recovery:
+
+\begin{itemize}
+    \item \texttt{ack(seq)}: Acknowledges a move.
+    \item \texttt{dack(seq)}: Confirms that a move has reached the required durability level.
+    \item \texttt{resume(code, lastSeq)}: Requests session recovery.
+    \item \texttt{redirect(gateway)}: Redirects a client to the correct gateway.
+    \item \texttt{sync(fromSeq)}: Requests missing moves from a client.
+\end{itemize}
+
+\paragraph{Gateway--Store (HTTP/JSON)}
+
+The main operations are:
+
+\begin{itemize}
+    \item \texttt{PUT(key, value)}: Stores a value.
+    \item \texttt{GET(key)}: Retrieves a value.
+    \item \texttt{DELETE(key)}: Deletes a value.
+    \item \texttt{POST(log, entry)}: Appends a move to the session log.
+    \item \texttt{GET(log, fromSeq)}: Retrieves moves after a sequence number.
+    \item \texttt{JOIN(node)} and \texttt{LEAVE(node)}: Add or remove a storage node.
+\end{itemize}
+
+\subsection{Gateway Management}
+
+Each session is assigned to a gateway based on its session code. Both players connect to the same gateway so that their messages can be relayed directly.
+
+If a player connects to the wrong gateway, they are redirected to the session's assigned gateway. The gateway list is obtained from the store's membership information.
+
+If a gateway fails, the players can reconnect through another gateway. The new gateway retrieves the session data and move history from the store and continues the session.
+
+\subsection{Component Research and Design Alternatives}
+
+The main research component compares two replication strategies. Both use three replicas ($N=3$), but differ in how many replicas must store a move before it is acknowledged.
+
+\textbf{Research question.} Can client-assisted durability protect acknowledged moves as well as strict quorum replication while lowering the tail latency of move commits, and in which failure scenarios does it lose moves?
+
+\paragraph{Variant A: Strict Quorum Replication}
+
+In the baseline approach, a move is acknowledged after two replicas confirm the write ($W=2$). During recovery, reads also contact two replicas ($R=2$). Since $R+W>N$, every read quorum overlaps with every acknowledged write quorum.
+
+This approach provides strong protection against data loss after a single replica failure. However, the gateway must wait for two replica responses before acknowledging a move.
+As additional reference points, we also run Variant A with $W=1$ (fast, but without protection against losing acknowledged moves) and with $W=3$ (all replicas on the critical path). These settings use the same code and only change the parameter $W$.
+
+\paragraph{Variant B: Client-Assisted Durability}
+
+In this approach, a move is initially acknowledged after one replica stores it ($W=1$). The other replicas are updated in the background. Until two replicas have stored the move, both clients keep it in their local buffers. Once this condition is met, the gateway sends a \texttt{dack(seq)} message, allowing the clients to remove the move from their buffers.
+
+Metadata operations still require two replicas. During recovery, the gateway reads from two replicas and combines the stored log with the clients' buffered moves. Missing moves are written back to the store before the session continues.
+
+The variant maintains the following invariant: every acknowledged move is stored either on at least two replicas, or on one replica and in the buffers of both clients.
+A move is therefore lost only if three things happen together: the single replica holding it crashes before background replication completes, and both clients lose their buffers, for example because both players reload the page.
+We plan to keep the buffer in the browser's local storage, so that a page reload alone does not clear it.
+
+This approach is expected to reduce acknowledgement latency because it does not wait for a second replica response. In exchange, it requires changes to the client, makes resuming a session more complex, and does not fully exclude data loss in the correlated failure described above.
+
+\paragraph{Trade-offs}
+
+The two approaches represent a trade-off between durability and latency. Variant A relies on replica acknowledgements before confirming a move, while Variant B temporarily relies on client buffers to reduce the acknowledgement delay.
+
+This relates to the PACELC model: even without network partitions, stronger consistency can increase latency. The evaluation will compare both approaches in terms of commit latency, throughput, data loss, and recovery time.
+
+
+% WRITING & DRAFTING GUIDELINES (Target: ~1.5 to 2 pages):
+% - Move from high-level architecture (referencing Fig.~\ref{fig}) to deep component-level design analysis using clear subsections:
+%   1. System Model & Assumptions: Explicitly state network assumptions (synchronous vs. partial synchrony vs. asynchronous), failure model (crash-stop vs. crash-recovery), and consistency guarantees.
+%   2. Overall Architecture & Protocol: Describe core components, message flows, and state transitions concisely.
+%   3. Component Research & Design Alternatives: Dedicate a dedicated subsection analyzing the core system design component you researched (e.g., comparing Design A vs. Design B, such as synchronous vs. asynchronous replication, static vs. consistent hashing, or eager vs. lazy state sync). Discuss theoretical complexity, CAP/PACELC trade-offs, and expected bottlenecks for each variant.
+% - Grounding rule: Describe only mechanisms actually implemented and tested in the codebase; keep explanations crisp and avoid unnecessary theoretical over-engineering.
+
+\section{Implementation}
+% WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
+% - Detail the concrete software stack: programming languages, RPC/networking frameworks (e.g., gRPC, ZeroMQ, raw sockets), serialization formats (e.g., Protobuf, JSON), and storage engines.
+% - Explain how the researched component variants were cleanly modularized in code (e.g., via pluggable interfaces/strategies) so they could be benchmarked fairly under identical conditions.
+% - Note key concurrency, threading, or state-machine challenges resolved.
+% - Grounding rule: Reflect the exact structure, libraries, and dependencies present in the project repository.
+[Planned; will be updated with the actual implementation from MS2 on.]
+All components are written in Node.js with TypeScript, so that gateways and store share one language and the original server code can be reused\footnote{Repository: \url{https://github.com/stefan-epic/project-distributed-systems}}.
+
+\begin{itemize}
+    \item \textbf{Store:} a new Node.js service. Nodes talk to gateways and to each other over HTTP with JSON bodies. Each node keeps its keys in memory and appends every write to a write-ahead log on disk, which it replays after a crash. The replication strategy is a separate module with a common interface, so Variant A and Variant B run on the same code paths and differ only in this module.
+    \item \textbf{Gateways:} derived from the original \texttt{server.js}, using the \texttt{ws} library, and extended by sequence numbers, resume and redirect.
+    \item \textbf{Client:} only the session layer (\texttt{session.js}) is changed (message envelope, move buffer, resume); the game logic in \texttt{gwent.js} stays unchanged.
+    \item \textbf{Deployment:} Docker Compose with one container per gateway and per store node; scripts start, scale and tear down the cluster.
+    \item \textbf{Observability and fault injection:} Prometheus metrics (latency histograms, replication lag, hinted writes) with Grafana dashboards; container kill and pause, and \texttt{tc netem} for delay and packet loss between nodes.
+\end{itemize}
+
+Node.js runs each process on a single thread. Since a store node mostly waits for network and disk, this is not a bottleneck for small JSON messages, and the system scales by adding containers. Short pauses of the event loop, for example from garbage collection, can still show up in the tail latency; we will report this as a limitation if it affects the results.
+
+We reuse third-party code only for the game client and the gateway skeleton~\cite{gwentmultiplayer}; partitioning, replication, membership and recovery are implemented by us.
+
+\section{Evaluation Setup}
+% WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
+% - Structure into subsections (e.g., Testbed & Infrastructure, Workloads & Datasets, Metrics & Configuration) to ensure full reproducibility.
+% - Infrastructure: Specify CPU, RAM, OS, network topology, containerization/orchestration (e.g., Docker, Kubernetes, bare-metal cluster), and fault/network injection tools (e.g., tc/netem, container kills).
+% - Parameters: List cluster sizes, replication factors, request rates, read/write ratios, payload sizes, and number of repetitions per experiment.
+[Planned; testbed and parameters will be fixed in MS2--MS4.]
+
+\textbf{Workload.} We record the message sequences and think times of real matches and replay them with a Node.js load generator that simulates many concurrent sessions with two synthetic players each. Since the gateway does not interpret game messages, the synthetic players do not need a game AI. Think times are scaled down to reach high request rates.
+
+\textbf{Metrics.} Move commit latency (p50, p95, p99), throughput in moves per second, number of lost acknowledged moves, stale reads on resume, time to resume after a crash, and the amount of data moved and the latency during redistribution.
+
+\textbf{Planned experiments.} Each experiment is repeated at least five times with the same workload and random seeds for all variants.
+\begin{enumerate}
+    \item \textbf{Latency and throughput:} increase the number of concurrent sessions and compare Variant A with $W=1$, $W=2$ and $W=3$ against Variant B.
+    \item \textbf{Slow replicas:} add 10--80\,ms of delay to one or two store nodes with \texttt{netem}. We expect the tail latency of Variant B to grow less than that of Variant A.
+    \item \textbf{Crashes:} kill store nodes and gateways under load, including the correlated case of a replica crash combined with client reloads; count lost moves and measure resume time.
+    \item \textbf{Elasticity:} grow the store cluster from three to five nodes and shrink it again under load; measure moved keys, throughput and latency during redistribution.
+\end{enumerate}
+
+\textbf{Testbed.} Local machines or AWS Academy EC2 instances as in Exercise~01; to be decided in MS2.
+
+\section{Evaluation Results}
+% WRITING & DRAFTING GUIDELINES (Target: ~1.5 to 2 pages):
+% - Organize by research question or experiment goal, explicitly comparing your researched component variants (e.g., Baseline vs. Variant A vs. Variant B across throughput, tail latency, and fault recovery).
+% - Follow a consistent pattern for each experiment:
+%   1. Objective & Hypothesis: Which component behavior or trade-off is tested, and what is expected?
+%   2. Execution: Which parameters vary and which remain fixed?
+%   3. Analysis: Interpret the plotted numbers—explain *why* bottlenecks, inflection points, or trade-offs occur rather than merely reading numbers off the graph.
+% - Visuals & Sizing: Keep plots compact (width=0.55\columnwidth to 0.65\columnwidth, trimmed margins) so they occupy minimal page space, while enforcing VERY LARGE font sizes (14pt–18pt) for axis titles, tick labels, and legends. Report percentiles (p50, p95, p99) and error bars where applicable.
+[To be filled in MS5.]
+
+\section{Conclusions}
+% WRITING & DRAFTING GUIDELINES (Target: ~0.5 page):
+% - Paragraph 1 (Summary): Recap the system built, key takeaways from the component design research, and primary quantitative findings (no new claims).
+% - Paragraph 2 (Limitations & Future Work): Candidly identify 2-3 current limitations (e.g., single-point bottlenecks, lack of dynamic membership, memory constraints) and state concrete engineering steps to resolve them.
+[To be filled in MS5.]
+
+\bibliographystyle{ieeetr}
+\bibliography{references}
+
+\end{document}
