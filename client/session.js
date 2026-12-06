@@ -1,24 +1,8 @@
 const websocketAddress = `ws://${CLIENT_CONFIG}`;
 
-// Listeners that gwent.js and abilities.js register with socket.addEventListener("message", ...).
-// They are remembered so that they can be moved to the new socket after a reconnect;
-// otherwise the client would not receive any message after a reconnect.
-const messageListeners = new Set();
-
-function createSocket() {
-  const s = new WebSocket(websocketAddress);
-  s.addEventListener = (type, listener, options) => {
-    if (type === "message") messageListeners.add(listener);
-    EventTarget.prototype.addEventListener.call(s, type, listener, options);
-  };
-  s.removeEventListener = (type, listener, options) => {
-    if (type === "message") messageListeners.delete(listener);
-    EventTarget.prototype.removeEventListener.call(s, type, listener, options);
-  };
-  return s;
-}
-
-let socket = createSocket();
+// GameSocket (transport.js) replaces the WebSocket: it reconnects by itself, keeps the
+// handlers of gwent.js across reconnects, and resumes the session after a reconnect.
+let socket = new GameSocket(websocketAddress);
 const noServerWarningElement = document.getElementById("no-server");
 
 const btnCreateElem = document.getElementById("create-game");
@@ -49,60 +33,19 @@ sessionIdDiv.classList.add("hidden");
 
 inputGroup.classList.add("hidden");
 
-// Reconnection variables
-// The client keeps trying (with a growing delay up to maxReconnectDelay), so that it
-// also survives a server restart that takes longer than a few seconds.
-let reconnectAttempts = 0;
-const reconnectDelay = 1000; // first retry after 1 second
-const maxReconnectDelay = 5000;
-let reconnectTimeout = null;
-
-function reconnectWebSocket() {
-  reconnectAttempts++;
-  const delay = Math.min(reconnectDelay * reconnectAttempts, maxReconnectDelay);
-  console.log(
-    `Attempting to reconnect... (attempt ${reconnectAttempts}, in ${delay} ms)`,
-  );
-
-  reconnectTimeout = setTimeout(() => {
-    const oldSocket = socket;
-    socket = createSocket();
-    // Move the handlers of the game code to the new socket
-    socket.onmessage = oldSocket.onmessage;
-    messageListeners.forEach((listener) =>
-      EventTarget.prototype.addEventListener.call(socket, "message", listener),
-    );
-    attachSocketListeners();
-  }, delay);
-}
-
 function attachSocketListeners() {
   socket.onopen = () => {
-    socket.send(
-      JSON.stringify({
-        type: "connect",
-        id: playerId,
-      }),
-    );
     console.log("Connected to the server");
-    reconnectAttempts = 0;
     noServerWarningElement.classList.add("hidden");
     btnCreateElem.classList.remove("disabled");
     btnJoinElem.classList.remove("disabled");
   };
 
   socket.onclose = () => {
-    console.log("Disconnected from the server");
+    console.log("Disconnected from the server, reconnecting");
     noServerWarningElement.classList.remove("hidden");
     btnCreateElem.classList.add("disabled");
     btnJoinElem.classList.add("disabled");
-
-    // Attempt to reconnect
-    reconnectWebSocket();
-  };
-
-  socket.onerror = (error) => {
-    console.error("WebSocket error:", error);
   };
 }
 
