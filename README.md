@@ -34,7 +34,7 @@ Requirements: Node.js 24 (runs the TypeScript files directly, no build step) and
 ```sh
 npm install                 # dev tools (TypeScript) and ws
 npm run typecheck
-npm test                    # 44 tests: store (single node and cluster), gateways, client transport
+npm test                    # 45 tests: store (single node and cluster), gateways, client transport
 
 docker compose up --build -d          # store1-3 (ports 7001-7003), gateway1/2 (8080/8081), client (8000)
 # game: open http://localhost:8000 in two browser windows, create a session in one, join in the other

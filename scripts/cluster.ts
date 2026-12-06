@@ -5,6 +5,10 @@
 //   node scripts/cluster.ts fault store2 300 0.1   delay (ms) / drop rate of its internal requests
 // Store node storeN is reachable from the host at http://localhost:700N.
 const [cmd, id, ...rest] = process.argv.slice(2);
+if ((cmd === "join" || cmd === "leave") && rest.length) {
+  console.log(`unexpected argument "${rest.join(" ")}": write the node id without a space, e.g. store4`);
+  process.exit(1);
+}
 const host = (node: string) => `http://localhost:${7000 + Number(node.replace(/\D/g, ""))}`;
 const ADMIN = process.env.ADMIN_NODE ?? "store1";
 

@@ -223,3 +223,17 @@ test("a node that was down while the membership changed catches up", async () =>
   await until(() => nodes[2]!.cluster.membership.view.version === join.body.version, 5000);
   await closeAll([...nodes, n4]);
 });
+
+test("join of a node that does not answer (or answers under another id) is refused; membership unchanged", async () => {
+  const { nodes, ns } = await startCluster(3, "jr");
+  const before = nodes[0]!.cluster.membership.view.version;
+  const ghost = await call(nodes[0]!, "POST", "/admin/join", { id: "store", url: "http://127.0.0.1:1" });
+  assert.equal(ghost.status, 409);
+  assert.equal(ghost.body.error, "node_unreachable");
+  const wrong = await call(nodes[0]!, "POST", "/admin/join", { id: "other", url: `http://127.0.0.1:${ns[1]!.port}` });
+  assert.equal(wrong.status, 409);
+  assert.equal(wrong.body.error, "wrong_node");
+  assert.equal(nodes[0]!.cluster.membership.view.version, before);
+  assert.equal(nodes[0]!.cluster.membership.view.members.length, 3);
+  await closeAll(nodes);
+});

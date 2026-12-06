@@ -620,6 +620,19 @@ export class Cluster {
     const run = this.adminLock.then(async () => {
       if (this.membership.member(id)) throw new StoreConflict("already_member");
       this.knownUrls.set(id, url.replace(/\/$/, ""));
+      // the new node must be running and answer under its id; otherwise a typo would add a
+      // node that does not exist and gets ring segments that are then always written to spares
+      let answer: string | undefined;
+      try {
+        answer = (await this.rpc(id, "GET", "/internal/ping")).body.id;
+      } catch {
+        this.knownUrls.delete(id);
+        throw new StoreConflict("node_unreachable", { id, url });
+      }
+      if (answer !== id) {
+        this.knownUrls.delete(id);
+        throw new StoreConflict("wrong_node", { id, url, answeredAs: answer });
+      }
       this.detector.report(id, true);
       await this.broadcast(await this.membership.change((ms) => [...ms, { id, url: url.replace(/\/$/, ""), state: "joining" }]));
       const moved = await this.rebalanceAll();
@@ -655,7 +668,7 @@ export class Cluster {
       node: this.id,
       version: this.membership.view.version,
       members: this.membership.view.members,
-      down: this.detector.downNodes(),
+      down: this.detector.downNodes().filter((id) => this.membership.member(id)),
       n: this.n(),
       keys: this.store.engine.keyCount(),
       hints: [...this.store.engine.hints.values()].reduce((s, t) => s + t.size, 0),
