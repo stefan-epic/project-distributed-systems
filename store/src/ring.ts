@@ -2,11 +2,9 @@
 // Every node is placed at `vnodes` positions (hash of "<id>#<i>"); a key belongs to the first
 // node clockwise from hash(key). The preference list of a key is the first N distinct nodes
 // clockwise, so adding or removing one node only moves the keys of its ring segments.
-import { createHash } from "node:crypto";
+import { hash32 } from "../../shared/src/hash.ts";
 
-export function hash32(s: string): number {
-  return createHash("sha1").update(s).digest().readUInt32BE(0);
-}
+export { hash32 };
 
 export class Ring {
   private points: { h: number; node: string }[] = [];

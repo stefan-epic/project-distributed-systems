@@ -28,6 +28,9 @@ export interface SessionValue {
   status: SessionStatus;
   /** gateway that currently owns the session */
   owner: string;
+  /** id of the move log (key log:<logId>); unique per created session, so that a deleted log
+   *  that a stale replica brings back never mixes with a new session that reuses the code */
+  logId: string;
   createdAt: number; // ms since epoch
 }
 

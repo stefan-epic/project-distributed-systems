@@ -41,6 +41,8 @@ export type GatewayMessage =
   | { type: "move"; seq: number; msg: GameMessage }
   /** resume finished; the client has everything up to lastSeq */
   | { type: "resumed"; code: string; lastSeq: number }
+  /** this session is served by another gateway: reconnect there and send the request again */
+  | { type: "redirect"; url: string; gateway: string }
   | { type: "error"; reason: string };
 
 /** Game messages the gateway interprets itself instead of only relaying them. */

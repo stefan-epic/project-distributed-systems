@@ -4,7 +4,7 @@
 import type { LogEntry, SessionValue, Version } from "../../shared/src/types.ts";
 
 export const sessionKey = (code: string) => `session:${code}`;
-export const logKey = (code: string) => `log:${code}`;
+export const logKey = (logId: string) => `log:${logId}`;
 
 /** Log entry type that marks a new pair of players (a new game starts after it). */
 export const PLAYERS_MARKER = "players";
@@ -61,6 +61,10 @@ export class SessionState {
   /** Entries after lastSeq that are meant for this player. */
   entriesFor(playerId: string, lastSeq: number): LogEntry[] {
     return this.log.filter((e) => e.seq > lastSeq && isFor(e, playerId));
+  }
+
+  get logKey(): string {
+    return logKey(this.value.logId);
   }
 
   head(): number {

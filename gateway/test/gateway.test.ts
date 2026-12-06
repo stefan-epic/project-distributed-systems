@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newStore, newGateway, Player, pair, sleep } from "./helpers.ts";
+import { newStore, newGateway, Player, pair, sleep, logOf } from "./helpers.ts";
 
 test("create and join: both players get sessionReady, the joiner starts after the players marker", async () => {
   const store = await newStore();
@@ -26,7 +26,7 @@ test("moves are logged before they are acknowledged and arrive in order", async 
   const seqs = b.moves().map((m) => m.seq);
   assert.deepEqual(seqs, seqs.map((_, i) => seqs[0] + i)); // gap-free
   // every acked move is in the store log
-  const log = store.store.readLog(`log:${code}`).entries.filter((e) => e.type === "play");
+  const log = logOf(store, code).entries.filter((e) => e.type === "play");
   assert.equal(log.length, 50);
   a.close(); b.close();
   await gw.close(); await store.close();
@@ -86,7 +86,7 @@ test("a move sent again with the same cid is acknowledged again but logged and r
   assert.equal(ack2.seq, ack1.seq);
   await sleep(50);
   assert.equal(b.moves().length, 1);
-  assert.equal(store.store.readLog(`log:${code}`).entries.filter((e) => e.type === "play").length, 1);
+  assert.equal(logOf(store, code).entries.filter((e) => e.type === "play").length, 1);
   assert.equal(gw.gateway.stats.duplicates, 1);
   a.close(); b.close();
   await gw.close(); await store.close();
@@ -113,7 +113,7 @@ test("gateway crash: a new gateway takes the session over from the store, nothin
   const session = store.store.get(`session:${code}`)!;
   assert.equal((session.value as any).owner, "gateway-2");
   assert.equal(session.version.epoch, 2);
-  const last = store.store.readLog(`log:${code}`).entries.at(-1)!;
+  const last = logOf(store, code).entries.at(-1)!;
   assert.equal(last.epoch, 2);
   a.close(); b.close();
   await gw2.close(); await store.close();
@@ -156,7 +156,7 @@ test("store down: the move is not acknowledged; after the store is back the clie
   a.move({ type: "play", n: 1 }, 1); // the client sends its unacknowledged move again
   await a.waitFor((m) => m.type === "ack" && m.cid === 1);
   await b.waitFor((m) => m.type === "move" && m.msg.n === 1);
-  assert.equal(store.store.readLog(`log:${code}`).entries.filter((e) => e.type === "play").length, 1);
+  assert.equal(logOf(store, code).entries.filter((e) => e.type === "play").length, 1);
   a.close(); b.close();
   await gw.close(); await store.close();
 });
@@ -176,7 +176,7 @@ test("fencing: after a takeover the old gateway cannot append to the log any mor
   await sleep(300);
   assert.equal(a.msgs.some((m) => m.type === "ack"), false);
   assert.equal(a.closeCode, 1012); // gateway-1 noticed and closed the socket
-  assert.equal(store.store.readLog(`log:${code}`).entries.some((e) => e.type === "play"), false);
+  assert.equal(logOf(store, code).entries.some((e) => e.type === "play"), false);
   a.close(); b.close(); b2.close();
   await gw1.close(); await gw2.close(); await store.close();
 });
@@ -206,10 +206,12 @@ test("regressions of the original server (S1, S4, S5, S6)", async () => {
   await b.waitFor((m) => m.type === "error");
   assert.deepEqual((store.store.get(`session:${code}`)!.value as any).players, ["AAAAAA"]);
   // a cancel by the creator deletes session and log
+  const logId = (store.store.get(`session:${code}`)!.value as any).logId;
+  assert.ok(store.store.readLog(`log:${logId}`).entries.length > 0);
   a.send({ type: "cancelSession", code });
   await sleep(100);
   assert.equal(store.store.get(`session:${code}`)!.value, null);
-  assert.equal(store.store.readLog(`log:${code}`).entries.length, 0);
+  assert.equal(store.store.readLog(`log:${logId}`).entries.length, 0);
   a.close(); b.close(); c.close();
   await gw.close(); await store.close();
 });

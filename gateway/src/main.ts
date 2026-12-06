@@ -1,18 +1,35 @@
 // Starts one gateway. Configuration via environment:
-//   PORT (8080), HOST (0.0.0.0), STORE_URL (http://localhost:7000), GATEWAY_ID (gateway-1),
-//   RECONNECT_WAIT_MS (20000)
-import { startGateway } from "./gateway.ts";
+//   PORT (8080), HOST (0.0.0.0), GATEWAY_ID (gateway-1), RECONNECT_WAIT_MS (20000)
+//   STORE_URLS   store nodes, comma-separated (default http://localhost:7000; STORE_URL also works)
+//   STORE_R, STORE_W   read / write quorum for every request (default 2 / 2)
+//   PEERS        the other gateways: "id|publicWsUrl|healthHttpUrl,..." (default: none)
+//   PUBLIC_URL   WebSocket URL of this gateway as clients reach it (for the peers' redirects)
+import { startGateway, type GatewayPeer } from "./gateway.ts";
 import { HttpKv } from "./storeClient.ts";
 
-const storeUrl = process.env.STORE_URL ?? "http://localhost:7000";
+const storeUrls = process.env.STORE_URLS ?? process.env.STORE_URL ?? "http://localhost:7000";
+const peers: GatewayPeer[] = (process.env.PEERS ?? "")
+  .split(",")
+  .map((x) => x.trim())
+  .filter(Boolean)
+  .map((x) => {
+    const [id, url, healthUrl] = x.split("|");
+    return { id: id!, url: url!, healthUrl: healthUrl ?? url!.replace(/^ws/, "http") + "/health" };
+  });
+const store = new HttpKv(storeUrls, { r: Number(process.env.STORE_R ?? 2), w: Number(process.env.STORE_W ?? 2) });
 const gw = await startGateway({
-  store: new HttpKv(storeUrl),
+  store,
   port: Number(process.env.PORT ?? 8080),
   host: process.env.HOST ?? "0.0.0.0",
   gatewayId: process.env.GATEWAY_ID ?? "gateway-1",
   reconnectWaitMs: Number(process.env.RECONNECT_WAIT_MS ?? 20000),
+  peers,
+  publicUrl: process.env.PUBLIC_URL,
 });
-console.log(`## ${gw.gateway.id} is up on port ${gw.port}, store at ${storeUrl} ##`);
+console.log(
+  `## ${gw.gateway.id} is up on port ${gw.port}; store ${storeUrls} (R=${store.r}, W=${store.w}); ` +
+    `peers: ${peers.map((p) => p.id).join(", ") || "none"} ##`,
+);
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {

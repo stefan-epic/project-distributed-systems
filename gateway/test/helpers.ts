@@ -4,10 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { startStoreNode, type StoreNode } from "../../store/src/http.ts";
-import { startGateway, type RunningGateway } from "../src/gateway.ts";
+import { startGateway, type RunningGateway, type GatewayPeer } from "../src/gateway.ts";
+import { freePort } from "../../store/test/clusterHelpers.ts";
 import { HttpKv } from "../src/storeClient.ts";
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Log of a session as stored on a (single) store node. */
+export function logOf(store: StoreNode, code: string) {
+  const logId = (store.store.get(`session:${code}`)?.value as any)?.logId;
+  return store.store.readLog(`log:${logId}`);
+}
 
 export async function newStore(dataDir?: string, port?: number): Promise<StoreNode> {
   return startStoreNode({ dataDir: dataDir ?? (await mkdtemp(join(tmpdir(), "nlam-gw-"))), port, walSync: "none" });
@@ -100,4 +107,22 @@ export async function pair(url: string, a = new Player("AAAAAA"), b = new Player
   await a.waitFor((m) => m.type === "sessionReady");
   await b.waitFor((m) => m.type === "sessionReady");
   return { a, b, code: code as string };
+}
+
+/** Two gateways that know each other, in front of the given store nodes. */
+export async function gatewayPair(nodes: StoreNode[]) {
+  const ports = [await freePort(), await freePort()];
+  const peers: GatewayPeer[] = ports.map((p, i) => ({ id: `g${i + 1}`, url: `ws://127.0.0.1:${p}`, healthUrl: `http://127.0.0.1:${p}/health` }));
+  const start = (i: number) =>
+    startGateway({
+      store: new HttpKv(nodes.map((n) => n.url), { timeoutMs: 1000 }),
+      port: ports[i],
+      gatewayId: peers[i]!.id,
+      peers,
+      peerCheckMs: 100,
+      reconnectWaitMs: 60_000,
+      log: () => {},
+    });
+  const gws: RunningGateway[] = [await start(0), await start(1)];
+  return { gws, peers, start };
 }
