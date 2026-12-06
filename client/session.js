@@ -1,4 +1,5 @@
-const websocketAddress = `ws://${CLIENT_CONFIG}`;
+// CLIENT_CONFIG (config.js): one or more gateways, "host:port,host:port"
+const websocketAddress = CLIENT_CONFIG.split(",").map((h) => `ws://${h.trim()}`);
 
 // GameSocket (transport.js) replaces the WebSocket: it reconnects by itself, keeps the
 // handlers of gwent.js across reconnects, and resumes the session after a reconnect.

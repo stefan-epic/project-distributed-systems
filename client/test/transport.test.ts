@@ -103,3 +103,37 @@ test("game messages outside a session are dropped, not queued", async () => {
   A.s.close();
   await gw.close(); await store.close();
 });
+
+test("gateway list: the client follows redirects and moves on to the other gateway when its gateway dies", async () => {
+  const { startCluster } = await import("../../store/test/clusterHelpers.ts");
+  const { gatewayPair } = await import("../../gateway/test/helpers.ts");
+  const { nodes } = await startCluster(3, "tc");
+  const { gws } = await gatewayPair(nodes);
+  await sleep(250);
+  const urls = gws.map((g) => g.url);
+  // A starts on g1, B on g2: B's join is redirected to the gateway that owns the session
+  const A = gameClient(urls[0]!);
+  A.s.urls = urls;
+  A.s.index = 0;
+  const B = gameClient(urls[1]!);
+  B.s.urls = urls;
+  B.s.index = 1;
+  await until(() => A.s.playerId && B.s.playerId);
+  A.s.send(JSON.stringify({ type: "createSession" }));
+  await until(() => A.s.code !== null);
+  B.s.send(JSON.stringify({ type: "joinSession", code: A.s.code }));
+  await until(() => B.viaOnmessage.some((m) => m.type === "sessionReady"));
+  assert.equal(B.s.url, urls[0]);
+  assert.equal(gws[1]!.gateway.stats.redirects, 1);
+
+  A.s.send(JSON.stringify({ type: "play", n: 1 }));
+  await until(() => B.viaOnmessage.some((m) => m.n === 1));
+  await gws[0]!.close(); // the owning gateway dies
+  A.s.send(JSON.stringify({ type: "play", n: 2 }));
+  await until(() => B.viaOnmessage.some((m) => m.n === 2), 8000);
+  assert.equal(A.s.url, urls[1]);
+  assert.equal(B.viaOnmessage.filter((m) => m.type === "play").length, 2);
+  A.s.close(); B.s.close();
+  await gws[1]!.close();
+  await Promise.all(nodes.map((n) => n.close()));
+});

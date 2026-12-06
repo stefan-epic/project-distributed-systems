@@ -8,7 +8,9 @@
 //  - after a reconnect sends resume(code, lastSeq), receives the missed messages and
 //    sends the unacknowledged moves again (the gateway drops duplicates by cid),
 //  - drops messages it has already seen (by seq), so every game message reaches the
-//    game code exactly once and in log order.
+//    game code exactly once and in log order,
+//  - knows several gateways: follows redirect(url) to the gateway responsible for a
+//    session and tries the next gateway when one cannot be reached.
 // Limitation: the outbox and the game state live in the page. Reloading the page ends the
 // session for this player (the moves already acknowledged stay in the store).
 (function (global) {
@@ -18,9 +20,13 @@
   const OPEN = 1;
 
   class GameSocket extends EventTarget {
-    constructor(url, options = {}) {
+    /** urls: one gateway URL, an array, or a comma-separated list */
+    constructor(urls, options = {}) {
       super();
-      this.url = url;
+      this.urls = (Array.isArray(urls) ? urls : String(urls).split(",")).map((u) => u.trim()).filter(Boolean);
+      this.index = Math.floor(Math.random() * this.urls.length); // spread clients over the gateways
+      this.url = this.urls[this.index];
+      this.pendingJoin = null; // joinSession to send again after a redirect
       this.WS = options.WebSocket || global.WebSocket;
       this.minDelay = options.reconnectDelay ?? 1000;
       this.maxDelay = options.maxReconnectDelay ?? 5000;
@@ -36,6 +42,7 @@
       this.canSendMoves = false; // false between (re)connect and the end of resume
       this.attempts = 0;
       this.stopped = false;
+      this.redirecting = false;
       this.ws = null;
       this._open();
     }
@@ -50,6 +57,7 @@
       ws.onopen = () => {
         this.attempts = 0;
         this._raw({ type: "connect", id: this.playerId || undefined });
+        if (this.pendingJoin && !this.code) this._raw(this.pendingJoin);
         if (this.code) {
           // moves wait until the gateway has sent everything we missed
           this.canSendMoves = false;
@@ -64,8 +72,17 @@
       ws.onclose = () => {
         if (this.ws !== ws) return;
         this.canSendMoves = false;
+        if (this.redirecting) {
+          // follow a redirect at once, without a delay
+          this.redirecting = false;
+          if (!this.stopped) this._open();
+          return;
+        }
         if (this.onclose) this.onclose(new Event("close"));
         this.dispatchEvent(new Event("close"));
+        // try the next gateway; the one that answers redirects us if needed
+        this.index = (this.index + 1) % this.urls.length;
+        this.url = this.urls[this.index];
         if (!this.stopped) this._reconnect();
       };
       ws.onerror = () => {};
@@ -105,8 +122,21 @@
         case "welcome":
           this.playerId = m.playerId;
           return this._deliver(m);
+        case "redirect": {
+          this.log(`Redirected to ${m.gateway} (${m.url})`);
+          this.url = m.url;
+          const i = this.urls.indexOf(m.url);
+          if (i >= 0) this.index = i;
+          this.redirecting = true;
+          if (this.ws) this.ws.close();
+          return;
+        }
+        case "sessionInvalid":
+          this.pendingJoin = null;
+          return this._deliver(m);
         case "sessionCreated":
         case "sessionJoined":
+          this.pendingJoin = null;
           if (m.code !== this.code) this._resetSession(m.code, m.seq);
           this.canSendMoves = true;
           return this._deliver(m);
@@ -141,8 +171,10 @@
         if (msg.type === "cancelSession" || msg.type === "leaveSession") {
           this._raw(msg);
           this._resetSession(null, 0);
+          this.pendingJoin = null;
           return;
         }
+        if (msg.type === "joinSession") this.pendingJoin = msg;
         return this._raw(msg);
       }
       // Outside a session the original server dropped game messages; so do we.
