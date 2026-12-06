@@ -14,6 +14,7 @@ import { ConflictError, type KvApi, type LogEntry, type SessionValue } from "../
 import type { GameMessage, GatewayMessage } from "../../shared/src/protocol.ts";
 import { SessionState, sessionKey, logKey, isFor, PLAYERS_MARKER } from "./session.ts";
 import { rendezvous } from "../../shared/src/hash.ts";
+import { resolveUrl } from "../../shared/src/resolve.ts";
 
 interface Client extends WebSocket {
   playerId?: string;
@@ -106,7 +107,7 @@ export class Gateway {
       await Promise.all(
         this.peers.map(async (p) => {
           try {
-            const r = await fetch(p.healthUrl, { signal: AbortSignal.timeout(Math.max(200, this.peerCheckMs)) });
+            const r = await fetch(await resolveUrl(p.healthUrl), { signal: AbortSignal.timeout(Math.max(200, this.peerCheckMs)) });
             this.peerFails.set(p.id, r.ok ? 0 : (this.peerFails.get(p.id) ?? 0) + 1);
           } catch {
             this.peerFails.set(p.id, (this.peerFails.get(p.id) ?? 0) + 1);
@@ -117,6 +118,10 @@ export class Gateway {
       this.peerTimer.unref();
     };
     void tick();
+  }
+
+  peerStatus(): Record<string, "up" | "down"> {
+    return Object.fromEntries(this.peers.map((p) => [p.id, this.peerUp(p.id) ? "up" : "down"]));
   }
 
   stopPeerChecks(): void {
@@ -524,7 +529,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
   const server = createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, gateway: gateway.id }));
+      res.end(JSON.stringify({ ok: true, gateway: gateway.id, peers: gateway.peerStatus(), stats: gateway.stats }));
     } else {
       res.writeHead(404).end();
     }

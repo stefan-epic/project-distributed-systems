@@ -15,6 +15,7 @@ import { Store, StoreConflict } from "./store.ts";
 import { Membership, FailureDetector, type Member, type MembershipView } from "./membership.ts";
 import { compareVersion, nextVersion } from "./engine.ts";
 import type { WalSync } from "./wal.ts";
+import { resolveUrl } from "../../shared/src/resolve.ts";
 import type { LogEntry, LogRead, Stored, Version } from "../../shared/src/types.ts";
 
 export class Unavailable extends Error {
@@ -125,24 +126,26 @@ export class Cluster {
   }
 
   /** Replicas a write goes to (with substitutes for nodes that are down) and spare nodes. */
-  private plan(key: string): { counted: Target[]; spares: string[]; extras: string[] } {
+  private plan(key: string): { counted: Target[]; spares: string[]; extras: string[]; uncovered: string[] } {
     const n = this.n();
     const walk = this.membership.current.walk(key);
     const pref = walk.slice(0, n);
     const spares = walk.slice(n).filter((id) => this.up(id));
     const counted: Target[] = [];
+    const uncovered: string[] = [];
     for (const p of pref) {
       if (this.up(p)) counted.push({ id: p });
       else {
         const s = spares.shift();
         if (s) counted.push({ id: s, hintFor: p });
+        else uncovered.push(p);
       }
     }
     // nodes that will be replicas after a running membership change get a copy, not counted
     const extras = this.membership.future
       .preferenceList(key, n)
       .filter((id) => !pref.includes(id) && !counted.some((c) => c.id === id) && this.up(id));
-    return { counted, spares, extras };
+    return { counted, spares, extras, uncovered };
   }
 
   private withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -167,7 +170,7 @@ export class Cluster {
   async rpc(id: string, method: string, path: string, body?: unknown, timeoutMs = this.rpcTimeoutMs): Promise<{ status: number; body: any }> {
     let res: Response;
     try {
-      res = await fetch(this.urlOf(id) + path, {
+      res = await fetch(await resolveUrl(this.urlOf(id) + path), {
         method,
         headers: body === undefined ? undefined : { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -186,15 +189,18 @@ export class Cluster {
   /** Forwards a public request to the coordinator; returns its answer. */
   async forward(id: string, method: string, pathAndQuery: string, body: unknown): Promise<{ status: number; body: any }> {
     this.stats.forwarded++;
-    const res = await fetch(this.urlOf(id) + pathAndQuery, {
-      method,
-      headers: { "content-type": "application/json", "x-nlam-fwd": this.id },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.rpcTimeoutMs * 6),
-    }).catch((e) => {
+    let res: Response;
+    try {
+      res = await fetch(await resolveUrl(this.urlOf(id) + pathAndQuery), {
+        method,
+        headers: { "content-type": "application/json", "x-nlam-fwd": this.id },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(this.rpcTimeoutMs * 6),
+      });
+    } catch (e) {
       this.detector.suspect(id);
       throw new NodeDown(String(e));
-    });
+    }
     return { status: res.status, body: await res.json().catch(() => ({})) };
   }
 
@@ -261,10 +267,20 @@ export class Cluster {
    * fails is replaced by the next spare node with a hint. A conflict (409) from any replica
    * fails the write: with R + W > N at least one replica of every write quorum has seen the
    * newest fence, so a fenced-off writer cannot collect W acknowledgements.
+   * A replica that missed the write and could not be replaced (no spare node left) gets a hint
+   * on this node, if this node holds a copy: the hand-off loop sends it the key once it is back.
    */
   private replicate<T>(key: string, w: number, send: (t: Target) => Promise<T>, sendExtra: (id: string) => Promise<unknown>): Promise<T[]> {
     return new Promise((resolve, reject) => {
-      const { counted, spares, extras } = this.plan(key);
+      const { counted, spares, extras, uncovered } = this.plan(key);
+      const missed = [...uncovered];
+      const holdsCopy = counted.some((t) => t.id === this.id);
+      let settled = false;
+      const settle = () => {
+        if (settled || pending > 0) return;
+        settled = true;
+        if (holdsCopy) for (const id of new Set(missed)) if (id !== this.id) void this.store.addHint(key, id).catch(() => {});
+      };
       if (counted.length + spares.length < w) {
         reject(new Unavailable(`only ${counted.length + spares.length} replicas reachable, W=${w}`));
         return;
@@ -277,27 +293,35 @@ export class Cluster {
         send(t).then(
           (r) => {
             pending--;
-            if (done) return;
-            results.push(r);
-            if (results.length >= w) {
-              done = true;
-              resolve(results);
+            if (!done) {
+              results.push(r);
+              if (results.length >= w) {
+                done = true;
+                resolve(results);
+              }
             }
+            settle();
           },
           (e) => {
             pending--;
-            if (done) return;
             if (e instanceof StoreConflict) {
-              done = true;
-              reject(e);
+              if (!done) {
+                done = true;
+                reject(e);
+              }
+              settle();
               return;
             }
-            const s = spares.shift();
+            const s = done ? undefined : spares.shift();
             if (s) launch({ id: s, hintFor: t.hintFor ?? t.id });
-            else if (results.length + pending < w) {
-              done = true;
-              reject(new Unavailable(`write quorum W=${w} not reached for ${key}`));
+            else {
+              missed.push(t.hintFor ?? t.id);
+              if (!done && results.length + pending < w) {
+                done = true;
+                reject(new Unavailable(`write quorum W=${w} not reached for ${key}`));
+              }
             }
+            settle();
           },
         );
       };

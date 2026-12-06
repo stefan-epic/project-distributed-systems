@@ -4,6 +4,7 @@
 // Idempotent operations (reads, log appends, fence, deletes) are retried on network errors;
 // a conditional put is tried on the next node only if the first one could not be reached at
 // all, because a lost answer could hide a successful write.
+import { resolveUrl, Unresolvable } from "../../shared/src/resolve.ts";
 import { ConflictError, type KvApi, type LogEntry, type LogRead, type Stored, type Version } from "../../shared/src/types.ts";
 
 export class StoreUnavailable extends Error {
@@ -47,7 +48,7 @@ export class HttpKv implements KvApi {
       const base = this.bases[this.current % this.bases.length]!;
       let reached = false;
       try {
-        const res = await fetch(base + path, {
+        const res = await fetch(await resolveUrl(base + path), {
           method,
           headers: body === undefined ? undefined : { "content-type": "application/json" },
           body: body === undefined ? undefined : JSON.stringify(body),
@@ -68,7 +69,7 @@ export class HttpKv implements KvApi {
         this.current++; // node not reachable: use the next one
         // A conditional put may only go to another node if the connection was refused: after a
         // timeout the first node may have applied it already.
-        const refused = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ECONNRESET/.test(String((e as any)?.cause?.code ?? ""));
+        const refused = e instanceof Unresolvable || /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ECONNRESET/.test(String((e as any)?.cause?.code ?? ""));
         if (!idempotent && !reached && refused && i === attempts - 1 && this.bases.length > 1) {
           return this.call(method, path, body, true);
         }

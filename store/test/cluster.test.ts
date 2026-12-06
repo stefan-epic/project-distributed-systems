@@ -92,6 +92,25 @@ test("hinted hand-off: a write for a dead replica goes to a spare node and is ha
   await closeAll(nodes);
 });
 
+test("without a spare node the coordinator keeps the hint and hands the write over itself", async () => {
+  const ns = await specs(3, "ch");
+  const seeds = seedsOf(ns);
+  const nodes = await Promise.all(ns.map((n) => startNode(n, seeds)));
+  const key = "log:CHNT-1";
+  const coordId = nodes[0]!.cluster.coordinatorFor(key);
+  const victimIdx = nodes.findIndex((n) => n.id !== coordId);
+  await nodes[victimIdx]!.close();
+  const coord = nodes.find((n) => n.id === coordId)!;
+  assert.equal((await call(coord, "POST", `/log/${k(key)}?w=2`, { entries: [entry(1), entry(2)] })).status, 200);
+  await until(() => coord.store.engine.hints.get(key)?.has(ns[victimIdx]!.id) === true);
+  nodes[victimIdx] = await startNode(ns[victimIdx]!, seeds);
+  // no read in between: the data arrives by hand-off alone
+  await until(() => nodes[victimIdx]!.store.readLog(key).entries.length === 2, 5000);
+  await until(() => !coord.store.engine.hints.has(key));
+  assert.ok(coord.store.readLog(key).entries.length === 2, "the coordinator keeps its own copy");
+  await closeAll(nodes);
+});
+
 test("read repair brings a replica that missed a write up to date", async () => {
   const { nodes } = await startCluster(3, "r");
   const key = "session:REPR";
