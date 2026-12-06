@@ -17,7 +17,8 @@
     "store": "node store/src/main.ts",
     "gateway": "node gateway/src/main.ts",
     "smoke": "node scripts/smoke.ts",
-    "bench": "node scripts/bench.ts"
+    "bench": "node scripts/bench.ts",
+    "cluster": "node scripts/cluster.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

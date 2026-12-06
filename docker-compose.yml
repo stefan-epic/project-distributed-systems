@@ -1,28 +1,71 @@
-# Local deployment for MS2: one store node, one gateway, the browser client.
-#   docker compose up --build -d      start
-#   open http://localhost:8000        game (two browser windows)
-#   docker compose down -v            stop and delete the store data
-services:
-  store:
-    build: { context: ., dockerfile: store/Dockerfile }
-    environment:
-      NODE_ID: store-1
-      DATA_DIR: /data
-      WAL_SYNC: fsync
-    volumes:
-      - store-data:/data
-    ports:
-      - "7000:7000"
+# Local deployment for MS3: three store nodes (two more in the profile "scale"), two gateways,
+# the browser client.
+#   docker compose up --build -d                    start
+#   open http://localhost:8000                      game (two browser windows)
+#   docker compose --profile scale up -d store4     start a fifth/fourth node outside the ring
+#   node scripts/cluster.ts join store4             let it join (keys are moved to it)
+#   node scripts/cluster.ts status                  membership, keys per node, hints
+#   docker compose --profile scale down -v          stop everything and delete the data
+x-store: &store
+  build: { context: ., dockerfile: store/Dockerfile }
+  environment: &store-env
+    DATA_DIR: /data
+    WAL_SYNC: fsync
+    N: "3"
+    SEEDS: store1=http://store1:7000,store2=http://store2:7000,store3=http://store3:7000
 
-  gateway:
-    build: { context: ., dockerfile: gateway/Dockerfile }
-    environment:
-      GATEWAY_ID: gateway-1
-      STORE_URL: http://store:7000
-    ports:
-      - "8080:8080"
-    depends_on:
-      store: { condition: service_healthy }
+x-gateway: &gateway
+  build: { context: ., dockerfile: gateway/Dockerfile }
+  depends_on:
+    store1: { condition: service_healthy }
+    store2: { condition: service_healthy }
+    store3: { condition: service_healthy }
+
+x-gateway-env: &gateway-env
+  STORE_URLS: http://store1:7000,http://store2:7000,http://store3:7000
+  STORE_R: ${STORE_R:-2}
+  STORE_W: ${STORE_W:-2}
+  # id|WebSocket URL for the browser|health URL inside the Docker network
+  PEERS: gateway1|ws://localhost:8080|http://gateway1:8080/health,gateway2|ws://localhost:8081|http://gateway2:8080/health
+
+services:
+  store1:
+    <<: *store
+    environment: { <<: *store-env, NODE_ID: store1 }
+    volumes: [store1-data:/data]
+    ports: ["7001:7000"]
+  store2:
+    <<: *store
+    environment: { <<: *store-env, NODE_ID: store2 }
+    volumes: [store2-data:/data]
+    ports: ["7002:7000"]
+  store3:
+    <<: *store
+    environment: { <<: *store-env, NODE_ID: store3 }
+    volumes: [store3-data:/data]
+    ports: ["7003:7000"]
+  # not in SEEDS: they start outside the ring and become members with "cluster.ts join"
+  store4:
+    <<: *store
+    profiles: [scale]
+    environment: { <<: *store-env, NODE_ID: store4 }
+    volumes: [store4-data:/data]
+    ports: ["7004:7000"]
+  store5:
+    <<: *store
+    profiles: [scale]
+    environment: { <<: *store-env, NODE_ID: store5 }
+    volumes: [store5-data:/data]
+    ports: ["7005:7000"]
+
+  gateway1:
+    <<: *gateway
+    environment: { <<: *gateway-env, GATEWAY_ID: gateway1 }
+    ports: ["8080:8080"]
+  gateway2:
+    <<: *gateway
+    environment: { <<: *gateway-env, GATEWAY_ID: gateway2 }
+    ports: ["8081:8080"]
 
   client:
     image: nginx:1.27-alpine
@@ -30,8 +73,11 @@ services:
       - ./client:/usr/share/nginx/html:ro
     ports:
       - "8000:80"
-    depends_on:
-      - gateway
+    depends_on: [gateway1, gateway2]
 
 volumes:
-  store-data:
+  store1-data:
+  store2-data:
+  store3-data:
+  store4-data:
+  store5-data:
