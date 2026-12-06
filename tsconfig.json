@@ -1,0 +1,16 @@
+{
+  // Node 24 runs the .ts files directly (type stripping); tsc only checks types.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["shared/src", "store/src", "store/test", "gateway/src", "gateway/test"]
+}

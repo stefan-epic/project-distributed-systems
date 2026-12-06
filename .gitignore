@@ -2,6 +2,10 @@ node_modules/
 dist/
 *.log
 
+# store data (write-ahead logs)
+data/
+*.wal
+
 # LaTeX build files
 *.aux
 *.bbl
