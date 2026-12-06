@@ -85,6 +85,37 @@ export class Store {
     await this.commit(this.engine.prepareDeleteLog(key));
   }
 
+  // ---- replica operations (MS3) ----
+
+  /** Merges a value with its version; returns true if the local replica changed. */
+  async mergeKv(key: string, s: Stored<unknown>): Promise<boolean> {
+    const r = this.engine.prepareMergeKv(key, s);
+    await this.commit(r);
+    return r !== null;
+  }
+
+  /** Merges log entries and fence; returns the number of entries taken over. */
+  async mergeLog(key: string, entries: LogEntry[], fence: number): Promise<number> {
+    const r = this.engine.prepareMergeLog(key, entries, fence);
+    await this.commit(r);
+    return r && r.op === "mergelog" ? r.entries.length : 0;
+  }
+
+  /** Removes a key and its log from this replica only. */
+  async drop(key: string): Promise<void> {
+    await this.commit(this.engine.prepareDrop(key));
+  }
+
+  async addHint(key: string, target: string): Promise<void> {
+    if (this.engine.hints.get(key)?.has(target)) return;
+    await this.commit({ op: "hint", key, target });
+  }
+
+  async removeHint(key: string, target: string): Promise<void> {
+    if (!this.engine.hints.get(key)?.has(target)) return;
+    await this.commit({ op: "unhint", key, target });
+  }
+
   close(): Promise<void> {
     return this.wal.close();
   }
