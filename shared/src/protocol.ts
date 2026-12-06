@@ -27,8 +27,9 @@ export type ClientMessage =
 // ---- gateway -> client ----
 export type GatewayMessage =
   | { type: "welcome"; playerId: string }
-  | { type: "sessionCreated"; code: string }
-  | { type: "sessionJoined"; code: string }
+  /** seq = current end of the session log; the client counts its lastSeq from there */
+  | { type: "sessionCreated"; code: string; seq: number }
+  | { type: "sessionJoined"; code: string; seq: number }
   | { type: "sessionInvalid" }
   | { type: "sessionReady"; player: number }
   | { type: "sessionUnready" }

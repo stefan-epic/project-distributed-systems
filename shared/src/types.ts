@@ -31,12 +31,6 @@ export interface SessionValue {
   createdAt: number; // ms since epoch
 }
 
-/** player:<id> */
-export interface PlayerValue {
-  sessionCode: string | null;
-  lastSeen: number;
-}
-
 /** Recipient of a log entry: a player id, both players ("*") or only the gateway. */
 export type Recipient = string | "*" | "gateway";
 
