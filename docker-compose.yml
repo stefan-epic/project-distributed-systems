@@ -1,0 +1,37 @@
+# Local deployment for MS2: one store node, one gateway, the browser client.
+#   docker compose up --build -d      start
+#   open http://localhost:8000        game (two browser windows)
+#   docker compose down -v            stop and delete the store data
+services:
+  store:
+    build: { context: ., dockerfile: store/Dockerfile }
+    environment:
+      NODE_ID: store-1
+      DATA_DIR: /data
+      WAL_SYNC: fsync
+    volumes:
+      - store-data:/data
+    ports:
+      - "7000:7000"
+
+  gateway:
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    environment:
+      GATEWAY_ID: gateway-1
+      STORE_URL: http://store:7000
+    ports:
+      - "8080:8080"
+    depends_on:
+      store: { condition: service_healthy }
+
+  client:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./client:/usr/share/nginx/html:ro
+    ports:
+      - "8000:80"
+    depends_on:
+      - gateway
+
+volumes:
+  store-data:

@@ -3,13 +3,21 @@
   "private": true,
   "description": "Distributed Systems PS/UE 2026, Problem 2: partitioned and replicated key-value store for gwent-multiplayer sessions",
   "type": "module",
-  "workspaces": ["shared", "store", "gateway"],
-  "engines": { "node": ">=24" },
+  "workspaces": [
+    "shared",
+    "store",
+    "gateway"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test --test-concurrency=1 \"store/test/*.test.ts\" \"gateway/test/*.test.ts\" \"client/test/*.test.ts\"",
     "store": "node store/src/main.ts",
-    "gateway": "node gateway/src/main.ts"
+    "gateway": "node gateway/src/main.ts",
+    "smoke": "node scripts/smoke.ts",
+    "bench": "node scripts/bench.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

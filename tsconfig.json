@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["shared/src", "store/src", "store/test", "gateway/src", "gateway/test", "client/test"]
+  "include": ["shared/src", "store/src", "store/test", "gateway/src", "gateway/test", "client/test", "scripts"]
 }
