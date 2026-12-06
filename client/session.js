@@ -1,6 +1,24 @@
 const websocketAddress = `ws://${CLIENT_CONFIG}`;
 
-let socket = new WebSocket(websocketAddress);
+// Listeners that gwent.js and abilities.js register with socket.addEventListener("message", ...).
+// They are remembered so that they can be moved to the new socket after a reconnect;
+// otherwise the client would not receive any message after a reconnect.
+const messageListeners = new Set();
+
+function createSocket() {
+  const s = new WebSocket(websocketAddress);
+  s.addEventListener = (type, listener, options) => {
+    if (type === "message") messageListeners.add(listener);
+    EventTarget.prototype.addEventListener.call(s, type, listener, options);
+  };
+  s.removeEventListener = (type, listener, options) => {
+    if (type === "message") messageListeners.delete(listener);
+    EventTarget.prototype.removeEventListener.call(s, type, listener, options);
+  };
+  return s;
+}
+
+let socket = createSocket();
 const noServerWarningElement = document.getElementById("no-server");
 
 const btnCreateElem = document.getElementById("create-game");
@@ -32,27 +50,30 @@ sessionIdDiv.classList.add("hidden");
 inputGroup.classList.add("hidden");
 
 // Reconnection variables
+// The client keeps trying (with a growing delay up to maxReconnectDelay), so that it
+// also survives a server restart that takes longer than a few seconds.
 let reconnectAttempts = 0;
-const maxReconnectAttempts = 5;
-const reconnectDelay = 3000; // 3 seconds
+const reconnectDelay = 1000; // first retry after 1 second
+const maxReconnectDelay = 5000;
 let reconnectTimeout = null;
 
 function reconnectWebSocket() {
-  if (reconnectAttempts >= maxReconnectAttempts) {
-    console.error("Max reconnection attempts reached");
-    noServerWarningElement.classList.remove("hidden");
-    return;
-  }
-
   reconnectAttempts++;
+  const delay = Math.min(reconnectDelay * reconnectAttempts, maxReconnectDelay);
   console.log(
-    `Attempting to reconnect... (${reconnectAttempts}/${maxReconnectAttempts})`,
+    `Attempting to reconnect... (attempt ${reconnectAttempts}, in ${delay} ms)`,
   );
 
   reconnectTimeout = setTimeout(() => {
-    socket = new WebSocket(websocketAddress);
+    const oldSocket = socket;
+    socket = createSocket();
+    // Move the handlers of the game code to the new socket
+    socket.onmessage = oldSocket.onmessage;
+    messageListeners.forEach((listener) =>
+      EventTarget.prototype.addEventListener.call(socket, "message", listener),
+    );
     attachSocketListeners();
-  }, reconnectDelay);
+  }, delay);
 }
 
 function attachSocketListeners() {
@@ -110,25 +131,28 @@ function joinGame() {
   btnConfirmJoin.classList.remove("hidden");
   inputGroup.classList.remove("hidden");
 
-  btnConfirmJoin.addEventListener("click", async () => {
-    const sessionCode = inputField.value.trim();
-
-    if (sessionCode.length) {
-      socket.send(JSON.stringify({ type: "joinSession", code: sessionCode }));
-      const joined = await findSession();
-
-      if (joined) {
-        btnReadyElem.classList.remove("hidden");
-        inputGroup.classList.add("hidden");
-        btnConfirmJoin.classList.add("hidden");
-        joinedSessionId = sessionCode;
-      } else {
-        alert("Invalid session");
-        joinedSessionId = null;
-      }
-    }
-  });
 }
+
+// Registered once. Registering it inside joinGame() added another listener on every
+// click on "Join", so that one confirmation sent several joinSession messages.
+btnConfirmJoin.addEventListener("click", async () => {
+  const sessionCode = inputField.value.trim().toUpperCase();
+
+  if (sessionCode.length) {
+    socket.send(JSON.stringify({ type: "joinSession", code: sessionCode }));
+    const joined = await findSession();
+
+    if (joined) {
+      btnReadyElem.classList.remove("hidden");
+      inputGroup.classList.add("hidden");
+      btnConfirmJoin.classList.add("hidden");
+      joinedSessionId = sessionCode;
+    } else {
+      alert("Invalid session");
+      joinedSessionId = null;
+    }
+  }
+});
 
 async function findSession() {
   return new Promise((resolve) => {
@@ -201,6 +225,5 @@ socket.addEventListener("message", (event) => {
     sessionIdDiv.classList.remove("hidden");
 
     sessionIdDiv.children[0].innerText = `Session: ${createdSessionId}`;
-    socket.removeEventListener("message", () => {});
   }
 });
