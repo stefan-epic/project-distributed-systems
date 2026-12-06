@@ -642,7 +642,8 @@ export class Cluster {
       const moved = await this.rebalanceAll();
       const view = await this.membership.change((ms) => ms.filter((m) => m.id !== id));
       await this.broadcast(view, [leaving]);
-      const dropped = await this.cleanupAll(view.members);
+      // the leaving node is no member of the new view: its cleanup drops everything it holds
+      const dropped = await this.cleanupAll([...view.members, leaving]);
       return { ...moved, dropped, version: view.version };
     });
     this.adminLock = run.catch(() => {});

@@ -203,6 +203,7 @@ test("leave: the node's keys are copied to the remaining replicas before it is r
   await call(nodes[0]!, "POST", `/log/${k("log:LLLL-1")}`, { entries: [entry(1), entry(2)] });
   const res = await call(nodes[0]!, "POST", "/admin/leave", { id: nodes[3]!.id });
   assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(nodes[3]!.store.engine.keyCount(), 0, "the leaving node dropped its data");
   await nodes[3]!.close(); // the node is gone for good
   const rest = nodes.slice(0, 3);
   for (let i = 0; i < 100; i++) assert.equal((await call(rest[i % 3]!, "GET", `/kv/${k(`session:L${i}`)}?r=3`)).body.value, i);
