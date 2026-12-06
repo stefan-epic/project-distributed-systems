@@ -20,27 +20,37 @@ Details: [`report/main.pdf`](report/main.pdf).
 
 | Path | Content |
 | :--- | :--- |
-| `client/` | Browser game (original code). Only `session.js` will be changed (message envelope, move buffer, resume); `gwent.js` stays untouched. |
-| `gateway/` | Original `server.js` (Node.js + `ws`); will become the stateless gateway (sequence numbers, resume, redirect). |
-| `store/` | Key-value store in TypeScript. MS1: interface contracts in `src/types.ts`. |
+| `shared/` | Types shared by store, gateway and tests: data model, store API (`types.ts`), client-gateway protocol (`protocol.ts`). |
+| `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit, HTTP/JSON API. |
+| `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover. |
+| `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer; the game logic (`gwent.js`) is unchanged. |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `bench.ts` (commit latency). |
 | `report/` | LaTeX sources of the report (IEEE template). |
 
-## Running the original game (current state)
+## Running
+
+Requirements: Node.js 24 (runs the TypeScript files directly, no build step) and Docker.
 
 ```sh
-cd gateway
-npm install
-node server.js          # WebSocket server on localhost:8080
+npm install                 # dev tools (TypeScript) and ws
+npm run typecheck
+npm test                    # 26 tests: store, gateway, client transport
+
+docker compose up --build -d
+# game: open http://localhost:8000 in two browser windows, create a session in one, join in the other
+npm run smoke               # end-to-end: gateway restart, store kill, no lost moves
+npm run bench -- 10 200     # 10 sessions x 200 moves: commit latency p50/p95/p99
+docker compose down -v      # stop and delete the store data
 ```
 
-Then open `client/index.html` in two browser windows, create a session in one and join it with the code in the other.
+Without Docker: `npm run store` and `npm run gateway` in two terminals, then open `client/index.html`.
 
 ## Milestones
 
 | MS | Deadline | Content |
 | :--- | :--- | :--- |
-| MS1 | 03.12.2026 | Architecture, interface contracts, state model, goals, research plan |
-| MS2 | 10.12.2026 | Single store node with write-ahead log, gateway with sequence numbers and resume, Docker Compose, automated tests |
+| MS1 | 03.12.2026 | Architecture, interface contracts, state model, goals, research plan (done) |
+| MS2 | 10.12.2026 | Single store node with write-ahead log, gateway with sequence numbers and resume, Docker Compose, automated tests (done) |
 | MS3 | 17.12.2026 | Hash ring, N/R/W replication, read repair, hinted hand-off, join/leave, gateway failover |
 | MS4 | 07.01.2027 | Variant B (client-assisted durability), load generator, fault injection, Prometheus/Grafana |
 | MS5 | 14.01.2027 | Experiments, plots, near-final report |

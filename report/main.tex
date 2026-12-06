@@ -63,7 +63,6 @@ The server of the open-source browser game gwent-multiplayer keeps all running m
 We split this server into stateless gateways that relay moves and a partitioned, replicated key-value store that holds the session state, built from scratch on a consistent-hashing ring with three replicas per key and a per-request write quorum.
 Our research question is how many server-side replicas a turn-based game has to wait for before a move counts as committed.
 We compare strict quorum replication, which waits for two of three replicas, with client-assisted durability, which commits after one replica and lets both players' browsers keep the move until a second replica has stored it.
-[Results will be added in MS5.]
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -107,7 +106,7 @@ Our contributions are:
 
 Section~\ref{sec:related} discusses related work.
 Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
-The remaining sections describe the planned implementation and evaluation; they will be completed in the later milestones.
+Section~\ref{sec:impl} describes the implementation so far (MS2: one store node, gateway, client session layer), and Section~\ref{sec:eval} the evaluation setup with first measurements.
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=0.62\columnwidth]{figures/architecture.pdf}}
@@ -153,17 +152,20 @@ The storage layer consists of nodes organised in a consistent-hashing ring. Each
 
 \subsection{State Model}
 
-The system stores three types of data:
+The system stores two types of data per session:
 
 \begin{itemize}
-    \item \textbf{Session data:} Stores the players, session status, creation time, and other session information.
-    \item \textbf{Move log:} Stores all moves with their sequence numbers, sender, and message content.
-    \item \textbf{Player data:} Stores the player's current session and last activity.
+    \item \textbf{Session data} (\texttt{session:<code>}): the players, the session status, the gateway that owns the session, and the creation time.
+    \item \textbf{Move log} (\texttt{log:<code>}): every message of the session with its sequence number, sender, recipient, the client's message id, and the message content.
 \end{itemize}
 
-Sequence numbers ensure that moves can be retrieved and processed in the correct order. Each stored value also has a version consisting of an owner epoch and a counter. This helps replicas identify the newest version when values conflict.
+The gateway that owns a session assigns sequence numbers without gaps, so the log defines one order of all messages of the session.
+State that the gateway needs for the game flow, such as which player starts and which players have finished the initial redraw, is not stored separately but derived from the log.
+A message and the gateway's reaction to it are appended in one atomic step, so this state cannot become inconsistent after a crash.
 
-Finished sessions expire after a configured time. Tombstones are used to represent deleted data until they can safely be removed.
+Each stored value has a version consisting of an owner epoch and a counter.
+The epoch is raised whenever a gateway takes over a session and acts as a fencing token: the store rejects writes and log appends with an older epoch.
+Sessions are deleted when a player cancels them or does not reconnect within 20\,s; deleted keys are kept as tombstones.
 
 \subsection{Availability and Resilience Goals}
 
@@ -175,7 +177,7 @@ The goals follow the non-functional requirements of a partitioned and replicated
     \item \textbf{Scalability:} Throughput and storage capacity grow when store nodes are added. When a node joins or leaves, only the keys of the affected ring segments are moved, sessions stay available during the redistribution, and virtual nodes prevent single nodes from becoming hotspots.
 \end{itemize}
 
-Concrete target values will be set after the first measurements in MS2.
+The first measurements with a single store node (Section~\ref{sec:eval}, Table~\ref{tab:ms2}) are the reference for the replicated variants.
 
 \subsection{Interface Contracts}
 
@@ -186,11 +188,12 @@ The system uses WebSocket/JSON communication between clients and gateways and HT
 The existing game messages are retained. Additional messages support move acknowledgement and session recovery:
 
 \begin{itemize}
-    \item \texttt{ack(seq)}: Acknowledges a move.
-    \item \texttt{dack(seq)}: Confirms that a move has reached the required durability level.
-    \item \texttt{resume(code, lastSeq)}: Requests session recovery.
-    \item \texttt{redirect(gateway)}: Redirects a client to the correct gateway.
-    \item \texttt{sync(fromSeq)}: Requests missing moves from a client.
+    \item \texttt{move(cid, msg)}: A game message from a client; \texttt{cid} counts the client's messages.
+    \item \texttt{ack(cid, seq)}: The move is stored in the log under \texttt{seq}.
+    \item \texttt{resume(code, lastSeq)}: After a reconnect, requests all messages after \texttt{lastSeq}; answered with the missed messages and \texttt{resumed(lastSeq)}.
+    \item \texttt{dack(seq)}: Confirms that a move has reached the required durability level (Variant~B, MS4).
+    \item \texttt{redirect(gateway)}: Redirects a client to the correct gateway (MS3).
+    \item \texttt{sync(fromSeq)}: Requests missing moves from a client (Variant~B, MS4).
 \end{itemize}
 
 \paragraph{Gateway--Store (HTTP/JSON)}
@@ -198,13 +201,15 @@ The existing game messages are retained. Additional messages support move acknow
 The main operations are:
 
 \begin{itemize}
-    \item \texttt{PUT(key, value)}: Stores a value.
-    \item \texttt{GET(key)}: Retrieves a value.
-    \item \texttt{DELETE(key)}: Deletes a value.
-    \item \texttt{POST(log, entry)}: Appends a move to the session log.
-    \item \texttt{GET(log, fromSeq)}: Retrieves moves after a sequence number.
-    \item \texttt{JOIN(node)} and \texttt{LEAVE(node)}: Add or remove a storage node.
+    \item \texttt{PUT(key, value, expected, epoch)}: Stores a value. With \texttt{expected}, the write only succeeds if the key does not exist yet or still has the given version (compare-and-set).
+    \item \texttt{GET(key)}: Retrieves a value with its version.
+    \item \texttt{DELETE(key)}: Deletes a value (tombstone).
+    \item \texttt{POST(log, entries)}: Appends one or more entries atomically; idempotent per sequence number.
+    \item \texttt{GET(log, fromSeq)}: Retrieves the entries from a sequence number on.
+    \item \texttt{FENCE(log, epoch)}: Rejects later appends with an older epoch.
+    \item \texttt{JOIN(node)} and \texttt{LEAVE(node)}: Add or remove a storage node (MS3).
 \end{itemize}
+Every request takes the read or write quorum ($R$, $W$) as a parameter.
 
 \subsection{Gateway Management}
 
@@ -253,39 +258,34 @@ This relates to the PACELC model: even without network partitions, stronger cons
 %   3. Component Research & Design Alternatives: Dedicate a dedicated subsection analyzing the core system design component you researched (e.g., comparing Design A vs. Design B, such as synchronous vs. asynchronous replication, static vs. consistent hashing, or eager vs. lazy state sync). Discuss theoretical complexity, CAP/PACELC trade-offs, and expected bottlenecks for each variant.
 % - Grounding rule: Describe only mechanisms actually implemented and tested in the codebase; keep explanations crisp and avoid unnecessary theoretical over-engineering.
 
-\section{Implementation}
+\section{Implementation}\label{sec:impl}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
 % - Detail the concrete software stack: programming languages, RPC/networking frameworks (e.g., gRPC, ZeroMQ, raw sockets), serialization formats (e.g., Protobuf, JSON), and storage engines.
 % - Explain how the researched component variants were cleanly modularized in code (e.g., via pluggable interfaces/strategies) so they could be benchmarked fairly under identical conditions.
 % - Note key concurrency, threading, or state-machine challenges resolved.
 % - Grounding rule: Reflect the exact structure, libraries, and dependencies present in the project repository.
-[Planned; will be updated with the actual implementation from MS2 on.]
-All components are written in Node.js with TypeScript, so that gateways and store share one language and the original server code can be reused\footnote{Repository: \url{https://github.com/stefan-epic/project-distributed-systems}}.
+All components are written in TypeScript and run on Node.js~24, which executes TypeScript directly; the only runtime dependency is the WebSocket library \texttt{ws}\footnote{Repository: \url{https://github.com/stefan-epic/project-distributed-systems}}.
+Store, gateway and client share the message and data types. The current state (MS2) has one store node; partitioning and replication follow in MS3.
 
-\begin{itemize}
-    \item \textbf{Store:} a new Node.js service. Nodes talk to gateways and to each other over HTTP with JSON bodies. Each node keeps its keys in memory and appends every write to a write-ahead log on disk, which it replays after a crash. The replication strategy is a separate module with a common interface, so Variant A and Variant B run on the same code paths and differ only in this module.
-    \item \textbf{Gateways:} derived from the original \texttt{server.js}, using the \texttt{ws} library, and extended by sequence numbers, resume and redirect.
-    \item \textbf{Client:} only the session layer (\texttt{session.js}) is changed (message envelope, move buffer, resume); the game logic in \texttt{gwent.js} stays unchanged.
-    \item \textbf{Deployment:} Docker Compose with one container per gateway and per store node; scripts start, scale and tear down the cluster.
-    \item \textbf{Observability and fault injection:} Prometheus metrics (latency histograms, replication lag, hinted writes) with Grafana dashboards; container kill and pause, and \texttt{tc netem} for delay and packet loss between nodes.
-\end{itemize}
+\textbf{Store node.} A node keeps all keys and logs in memory. Every write is first checked (version, epoch, sequence number) and applied to memory in one synchronous step, so concurrent requests cannot interleave on Node's single thread. It is then appended to a write-ahead log (one JSON record per line), and the request is answered only after \texttt{fsync}. Writes that arrive while a flush is running are collected and written with one \texttt{fsync} (group commit). After a crash the node replays the log; an incomplete last line is cut off. If the log cannot be written, the node stops instead of serving data that is not on disk.
 
-Node.js runs each process on a single thread. Since a store node mostly waits for network and disk, this is not a bottleneck for small JSON messages, and the system scales by adding containers. Short pauses of the event loop, for example from garbage collection, can still show up in the tail latency; we will report this as a limitation if it affects the results.
+\textbf{Gateway.} The gateway is a port of the original server and keeps only open connections and a cache that can be rebuilt from the store. All messages of a session are processed one after another (a lock per session). A game message is appended to the move log with the next sequence number, then acknowledged to the sender and forwarded to the opponent. The gateway detects a message that a client sends again after a reconnect by its sender and \texttt{cid}, acknowledges it again and does not store or forward it twice. When a gateway loads a session that it does not have in its cache, it takes the session over: it raises the owner epoch with a compare-and-set and fences the log. A gateway that still has an outdated cache then fails on its next append and closes the players' connections, so their clients resume on the current owner. Before porting, we fixed several defects of the original server, for example a process crash on a malformed message and a deleted session after a fast reconnect.
 
-We reuse third-party code only for the game client and the gateway skeleton~\cite{gwentmultiplayer}; partitioning, replication, membership and recovery are implemented by us.
+\textbf{Client.} The game code is unchanged. The session layer replaces the browser's WebSocket by an object with the same interface that reconnects without limit, wraps game messages into \texttt{move(cid, msg)}, keeps them until they are acknowledged, and resumes the session after a reconnect. The original client stopped receiving messages after any reconnect, because the game's message handlers stayed attached to the closed socket. A page reload still ends the session for that player, since the game state exists only in the page; acknowledged moves stay in the store.
 
-\section{Evaluation Setup}
+\textbf{Deployment and tests.} Docker Compose starts the store (write-ahead log on a volume), the gateway, and a web server for the client. 26 automated tests start real store and gateway instances and cover ordering, duplicates, resume, gateway and store crashes, fencing, and the fixed defects. A smoke test runs against the Compose stack, restarts the gateway container and kills the store container, and checks that every acknowledged move is still delivered.
+
+\section{Evaluation Setup}\label{sec:eval}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
 % - Structure into subsections (e.g., Testbed & Infrastructure, Workloads & Datasets, Metrics & Configuration) to ensure full reproducibility.
 % - Infrastructure: Specify CPU, RAM, OS, network topology, containerization/orchestration (e.g., Docker, Kubernetes, bare-metal cluster), and fault/network injection tools (e.g., tc/netem, container kills).
 % - Parameters: List cluster sizes, replication factors, request rates, read/write ratios, payload sizes, and number of repetitions per experiment.
-[Planned; testbed and parameters will be fixed in MS2--MS4.]
 
-\textbf{Workload.} We record the message sequences and think times of real matches and replay them with a Node.js load generator that simulates many concurrent sessions with two synthetic players each. Since the gateway does not interpret game messages, the synthetic players do not need a game AI. Think times are scaled down to reach high request rates.
+\textbf{Workload.} We record the message sequences and think times of real matches and replay them with a Node.js load generator that simulates many concurrent sessions with two synthetic players each. The gateway interprets only two game messages (start of the game and end of the initial redraw) and relays all others unchanged, so the synthetic players do not need a game AI. Think times are scaled down to reach high request rates.
 
 \textbf{Metrics.} Move commit latency (p50, p95, p99), throughput in moves per second, number of lost acknowledged moves, stale reads on resume, time to resume after a crash, and the amount of data moved and the latency during redistribution.
 
-\textbf{Planned experiments.} Each experiment is repeated at least five times with the same workload and random seeds for all variants.
+\textbf{Planned experiments.}
 \begin{enumerate}
     \item \textbf{Latency and throughput:} increase the number of concurrent sessions and compare Variant A with $W=1$, $W=2$ and $W=3$ against Variant B.
     \item \textbf{Slow replicas:} add 10--80\,ms of delay to one or two store nodes with \texttt{netem}. We expect the tail latency of Variant B to grow less than that of Variant A.
@@ -293,7 +293,24 @@ We reuse third-party code only for the game client and the gateway skeleton~\cit
     \item \textbf{Elasticity:} grow the store cluster from three to five nodes and shrink it again under load; measure moved keys, throughput and latency during redistribution.
 \end{enumerate}
 
-\textbf{Testbed.} Local machines or AWS Academy EC2 instances as in Exercise~01; to be decided in MS2.
+\textbf{Testbed.} All containers run with Docker Compose on one machine (Intel Core i5-13600K, 14 cores, 32\,GB RAM, Windows~11, Docker Desktop~29.4 with WSL\,2). Network delay between nodes will be added with \texttt{tc netem}.
+
+\textbf{First measurements (MS2).} One store node with \texttt{fsync} on every flush and one gateway. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged, without think time. Commit latency is the time from sending a move until its acknowledgement, that is, until it is stored in the log. Table~\ref{tab:ms2} shows the median of three runs. The time until the opponent receives the move was at most 0.2\,ms longer than the commit latency. These values are the reference for the replicated variants in MS3 and MS4.
+
+\begin{table}[htbp]
+\caption{Commit latency with one store node (median of 3 runs)}
+\label{tab:ms2}
+\centering
+\begin{tabular}{rrrrr}
+\hline
+Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
+\hline
+1  & 2.5 & 3.8  & 4.6  & 299 \\
+10 & 3.8 & 6.2  & 8.4  & 1708 \\
+50 & 8.5 & 14.5 & 18.6 & 3798 \\
+\hline
+\end{tabular}
+\end{table}
 
 \section{Evaluation Results}
 % WRITING & DRAFTING GUIDELINES (Target: ~1.5 to 2 pages):
@@ -303,13 +320,11 @@ We reuse third-party code only for the game client and the gateway skeleton~\cit
 %   2. Execution: Which parameters vary and which remain fixed?
 %   3. Analysis: Interpret the plotted numbers—explain *why* bottlenecks, inflection points, or trade-offs occur rather than merely reading numbers off the graph.
 % - Visuals & Sizing: Keep plots compact (width=0.55\columnwidth to 0.65\columnwidth, trimmed margins) so they occupy minimal page space, while enforcing VERY LARGE font sizes (14pt–18pt) for axis titles, tick labels, and legends. Report percentiles (p50, p95, p99) and error bars where applicable.
-[To be filled in MS5.]
 
 \section{Conclusions}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.5 page):
 % - Paragraph 1 (Summary): Recap the system built, key takeaways from the component design research, and primary quantitative findings (no new claims).
 % - Paragraph 2 (Limitations & Future Work): Candidly identify 2-3 current limitations (e.g., single-point bottlenecks, lack of dynamic membership, memory constraints) and state concrete engineering steps to resolve them.
-[To be filled in MS5.]
 
 \bibliographystyle{ieeetr}
 \bibliography{references}
