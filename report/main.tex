@@ -106,7 +106,7 @@ Our contributions are:
 
 Section~\ref{sec:related} discusses related work.
 Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
-Section~\ref{sec:impl} describes the implementation so far (MS2: one store node, gateway, client session layer), and Section~\ref{sec:eval} the evaluation setup with first measurements.
+Section~\ref{sec:impl} describes the implementation so far (MS3: replicated store cluster, several gateways, client session layer), and Section~\ref{sec:eval} the evaluation setup with first measurements.
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=0.62\columnwidth]{figures/architecture.pdf}}
@@ -148,16 +148,17 @@ The game logic remains in the browser. The client session layer adds sequence nu
 
 Gateways are based on the original Node.js server. They handle player connections and forward game messages. Both players of a session connect to the same gateway, selected using the session code. Since only this gateway writes the move log of the session, the moves of a session are ordered without a consensus protocol.
 
-The storage layer consists of nodes organised in a consistent-hashing ring. Each key is stored on three replicas ($N=3$). Gateways can send requests to any storage node, which coordinates the operation with the responsible replicas. The store also uses read repair and hinted handoff to keep replicas up to date when nodes fail or recover.
+The storage layer consists of nodes organised in a consistent-hashing ring. Each key is stored on three replicas ($N=3$). Gateways can send requests to any storage node; it forwards them to the coordinator of the key, which replicates the operation to the responsible replicas. The store also uses read repair and hinted handoff to keep replicas up to date when nodes fail or recover.
 
 \subsection{State Model}
 
 The system stores two types of data per session:
 
 \begin{itemize}
-    \item \textbf{Session data} (\texttt{session:<code>}): the players, the session status, the gateway that owns the session, and the creation time.
-    \item \textbf{Move log} (\texttt{log:<code>}): every message of the session with its sequence number, sender, recipient, the client's message id, and the message content.
+    \item \textbf{Session data} (\texttt{session:<code>}): the players, the session status, the gateway that owns the session, the creation time, and the id of the move log.
+    \item \textbf{Move log} (\texttt{log:<logId>}): every message of the session with its sequence number, sender, recipient, the client's message id, and the message content.
 \end{itemize}
+Every new session gets a new log id. A deleted log that an outdated replica brings back therefore cannot mix with a later session that reuses the code.
 
 The gateway that owns a session assigns sequence numbers without gaps, so the log defines one order of all messages of the session.
 State that the gateway needs for the game flow, such as which player starts and which players have finished the initial redraw, is not stored separately but derived from the log.
@@ -192,7 +193,7 @@ The existing game messages are retained. Additional messages support move acknow
     \item \texttt{ack(cid, seq)}: The move is stored in the log under \texttt{seq}.
     \item \texttt{resume(code, lastSeq)}: After a reconnect, requests all messages after \texttt{lastSeq}; answered with the missed messages and \texttt{resumed(lastSeq)}.
     \item \texttt{dack(seq)}: Confirms that a move has reached the required durability level (Variant~B, MS4).
-    \item \texttt{redirect(gateway)}: Redirects a client to the correct gateway (MS3).
+    \item \texttt{redirect(url)}: Redirects a client to the gateway responsible for the session.
     \item \texttt{sync(fromSeq)}: Requests missing moves from a client (Variant~B, MS4).
 \end{itemize}
 
@@ -207,17 +208,17 @@ The main operations are:
     \item \texttt{POST(log, entries)}: Appends one or more entries atomically; idempotent per sequence number.
     \item \texttt{GET(log, fromSeq)}: Retrieves the entries from a sequence number on.
     \item \texttt{FENCE(log, epoch)}: Rejects later appends with an older epoch.
-    \item \texttt{JOIN(node)} and \texttt{LEAVE(node)}: Add or remove a storage node (MS3).
+    \item \texttt{JOIN(node)} and \texttt{LEAVE(node)}: Add or remove a storage node.
 \end{itemize}
-Every request takes the read or write quorum ($R$, $W$) as a parameter.
+Every request takes the read or write quorum ($R$, $W$) as a parameter. Store nodes also offer internal operations for replication and membership changes, which gateways do not use.
 
 \subsection{Gateway Management}
 
-Each session is assigned to a gateway based on its session code. Both players connect to the same gateway so that their messages can be relayed directly.
+Each session is assigned to a gateway by rendezvous hashing~\cite{thaler1998rendezvous} of its session code over the gateways that are currently reachable. Both players connect to the same gateway so that their messages can be relayed directly.
+The gateways know each other from a static list in their configuration and check each other every 500\,ms. A gateway only hands out session codes that are assigned to itself, so the creator of a session is never redirected. If a player joins or resumes on another gateway, that gateway answers with \texttt{redirect(url)}.
 
-If a player connects to the wrong gateway, they are redirected to the session's assigned gateway. The gateway list is obtained from the store's membership information.
-
-If a gateway fails, the players can reconnect through another gateway. The new gateway retrieves the session data and move history from the store and continues the session.
+If a gateway fails, the others stop counting it after two missed checks, and its sessions are assigned to the remaining gateways. The clients reconnect to the next gateway of their list, which retrieves the session data and move history from the store and takes the session over (Section~\ref{sec:impl}).
+Unlike planned in MS1, the gateway list is not taken from the store's membership: a static list is simpler and sufficient for a fixed set of gateways. If two gateways briefly disagree about which gateways are reachable, both may serve the same session; the owner epoch ensures that only the gateway that took the session over last can append to its log.
 
 \subsection{Component Research and Design Alternatives}
 
@@ -265,15 +266,23 @@ This relates to the PACELC model: even without network partitions, stronger cons
 % - Note key concurrency, threading, or state-machine challenges resolved.
 % - Grounding rule: Reflect the exact structure, libraries, and dependencies present in the project repository.
 All components are written in TypeScript and run on Node.js~24, which executes TypeScript directly; the only runtime dependency is the WebSocket library \texttt{ws}\footnote{Repository: \url{https://github.com/stefan-epic/project-distributed-systems}}.
-Store, gateway and client share the message and data types. The current state (MS2) has one store node; partitioning and replication follow in MS3.
+Store, gateway and client share the message and data types. The current state (MS3) is a replicated store cluster with several gateways.
 
-\textbf{Store node.} A node keeps all keys and logs in memory. Every write is first checked (version, epoch, sequence number) and applied to memory in one synchronous step, so concurrent requests cannot interleave on Node's single thread. It is then appended to a write-ahead log (one JSON record per line), and the request is answered only after \texttt{fsync}. Writes that arrive while a flush is running are collected and written with one \texttt{fsync} (group commit). After a crash the node replays the log; an incomplete last line is cut off. If the log cannot be written, the node stops instead of serving data that is not on disk.
+\textbf{Local storage.} A store node keeps all keys and logs in memory. Every write is first checked (version, epoch, sequence number) and applied to memory in one synchronous step, so concurrent requests cannot interleave on Node's single thread. It is then appended to a write-ahead log (one JSON record per line), and the request is answered only after \texttt{fsync}. Writes that arrive while a flush is running are collected and written with one \texttt{fsync} (group commit). After a crash the node replays the log; an incomplete last line is cut off. If the log cannot be written, the node stops instead of serving data that is not on disk.
 
-\textbf{Gateway.} The gateway is a port of the original server and keeps only open connections and a cache that can be rebuilt from the store. All messages of a session are processed one after another (a lock per session). A game message is appended to the move log with the next sequence number, then acknowledged to the sender and forwarded to the opponent. The gateway detects a message that a client sends again after a reconnect by its sender and \texttt{cid}, acknowledges it again and does not store or forward it twice. When a gateway loads a session that it does not have in its cache, it takes the session over: it raises the owner epoch with a compare-and-set and fences the log. A gateway that still has an outdated cache then fails on its next append and closes the players' connections, so their clients resume on the current owner. Before porting, we fixed several defects of the original server, for example a process crash on a malformed message and a deleted session after a fast reconnect.
+\textbf{Partitioning and replication.} Each node has 64 positions (virtual nodes) on a consistent-hashing ring (SHA-1); the replicas of a key are the first three distinct nodes clockwise from its hash. Any node accepts a request and forwards it to the coordinator of the key, the first reachable node of this list. The coordinator processes conditional writes to a key one after another. It first reads the current version from $N-W+1$ replicas, so that this read overlaps every earlier write quorum, then sends the new version to the replicas and answers after $W$ acknowledgements. Reads wait for $R$ answers and return the newest version or, for logs, the union of the entries. Every replica checks log entries against the fence and the existing sequence numbers. With $R+W>N$, the fence written by a takeover reaches at least one replica of every later write quorum, so a fenced-off gateway cannot collect $W$ acknowledgements.
 
-\textbf{Client.} The game code is unchanged. The session layer replaces the browser's WebSocket by an object with the same interface that reconnects without limit, wraps game messages into \texttt{move(cid, msg)}, keeps them until they are acknowledged, and resumes the session after a reconnect. The original client stopped receiving messages after any reconnect, because the game's message handlers stayed attached to the closed socket. A page reload still ends the session for that player, since the game state exists only in the page; acknowledged moves stay in the store.
+\textbf{Failure handling.} Each node pings the others every 500\,ms and regards a node as down after three missed pings or one failed request. After a read, the coordinator sends the newest state to replicas that answered with older data (read repair). If a replica is down or does not answer within 500\,ms, the write goes to the next node of the ring together with a hint. That node hands the data over once the replica is reachable again and then deletes its copy (hinted hand-off; the quorum is \emph{sloppy} as in Dynamo~\cite{decandia2007dynamo}). If no spare node is left, as with three nodes, the coordinator keeps the hint itself. In Docker, resolving the name of a stopped container blocked Node's small thread pool for several seconds and with it all other requests of the process; names are therefore resolved with an asynchronous DNS client and a 300\,ms timeout.
 
-\textbf{Deployment and tests.} Docker Compose starts the store (write-ahead log on a volume), the gateway, and a web server for the client. 26 automated tests start real store and gateway instances and cover ordering, duplicates, resume, gateway and store crashes, fencing, and the fixed defects. A smoke test runs against the Compose stack, restarts the gateway container and kills the store container, and checks that every acknowledged move is still delivered.
+\textbf{Membership changes.} A node joins in three steps: it is added as \emph{joining}, all nodes copy their keys to the nodes that will replicate them afterwards, and the node becomes \emph{active}; nodes that no longer replicate a key then delete it. While keys are copied, writes also go to the future replicas, without counting for $W$. A node leaves in the same way. The membership has a version number and is spread by the node that runs the change and with the pings, so a node that was down catches up.
+
+\textbf{Gateway.} The gateway is a port of the original server and keeps only open connections and a cache that can be rebuilt from the store. All messages of a session are processed one after another (a lock per session). A game message is appended to the move log with the next sequence number, then acknowledged to the sender and forwarded to the opponent. The gateway detects a message that a client sends again after a reconnect by its sender and \texttt{cid}, acknowledges it again and does not store or forward it twice. When a gateway loads a session that it does not have in its cache, it takes the session over: it raises the owner epoch with a compare-and-set and fences the log. A gateway that still has an outdated cache then fails on its next append and closes the players' connections, so their clients resume on the current owner. Before porting, we fixed several defects of the original server, for example a process crash on a malformed message and a deleted session after a fast reconnect. A gateway sends each store request to one of the store nodes and tries the next one if it does not answer; reads and writes use $R=W=2$ by default.
+
+\textbf{Client.} The game code is unchanged. The session layer replaces the browser's WebSocket by an object with the same interface that reconnects without limit, wraps game messages into \texttt{move(cid, msg)}, keeps them until they are acknowledged, and resumes the session after a reconnect. The original client stopped receiving messages after any reconnect, because the game's message handlers stayed attached to the closed socket. The client knows the list of gateways, follows redirects, and tries the next gateway when the connection is lost. A page reload still ends the session for that player, since the game state exists only in the page; acknowledged moves stay in the store.
+
+\textbf{Deployment and tests.} Docker Compose starts three store nodes (each with its write-ahead log on a volume; two more can join), two gateways, and a web server for the client. 43 automated tests start real store and gateway instances. Besides ordering, duplicates, resume, crashes and fencing on one node, they cover concurrent compare-and-set on a cluster, a dead coordinator, hinted hand-off, read repair, slow replicas, fencing with a lagging replica, joins under write load, leaves, redirects, and gateway and store crashes during a game. A smoke test against the Compose stack kills a store node and the gateway that owns the session, lets a fourth store node join while moves go on, and checks after each step that every acknowledged move is in the log.
+
+\textbf{Limitations.} Because of the sloppy quorum, a read quorum may miss the newest write after a network partition until the hints are delivered. If two nodes see different failures, two coordinators can exist for a short time; the owner epoch protects the session log, but not the other keys. Membership changes must be started on one node at a time. Logs and the write-ahead log are never compacted.
 
 \section{Evaluation Setup}\label{sec:eval}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
@@ -308,6 +317,32 @@ Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
 1  & 2.5 & 3.8  & 4.6  & 299 \\
 10 & 3.8 & 6.2  & 8.4  & 1708 \\
 50 & 8.5 & 14.5 & 18.6 & 3798 \\
+\hline
+\end{tabular}
+\end{table}
+
+\textbf{Measurements with replication (MS3).} Three store nodes ($N=3$, $R=2$) and two gateways; the sessions alternate between the gateways, everything else is as in MS2. Table~\ref{tab:ms3} shows the median of three runs for $W=1,2,3$. Compared with one store node, the latency of a single session grows from 2.5 to 3.5\,ms at $W=2$, and the throughput with 50 sessions falls from 3798 to 2801 moves/s, because every request is forwarded to the coordinator and written on three nodes. $W$ changes the latency by less than 1\,ms: all nodes run on one machine without network delay between them. Delays between the nodes follow in MS4.
+In a separate run, a fourth node joined a cluster with 1200 keys; 895 keys (0.4\,MB) were copied in 1.6\,s. Afterwards every node held about three quarters of the keys, as expected for three replicas on four nodes, and all keys could be read with $R=3$.
+
+\begin{table}[htbp]
+\caption{Commit latency with three store nodes, $R=2$ (median of 3 runs)}
+\label{tab:ms3}
+\centering
+\begin{tabular}{rrrrrr}
+\hline
+$W$ & Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
+\hline
+1 & 1  & 3.4  & 4.8  & 6.0  & 194 \\
+1 & 10 & 5.9  & 9.5  & 12.2 & 1211 \\
+1 & 50 & 13.4 & 24.4 & 32.3 & 2691 \\
+\hline
+2 & 1  & 3.5  & 5.2  & 6.0  & 183 \\
+2 & 10 & 6.0  & 9.8  & 11.9 & 1177 \\
+2 & 50 & 14.5 & 23.0 & 27.0 & 2801 \\
+\hline
+3 & 1  & 3.8  & 5.9  & 7.4  & 175 \\
+3 & 10 & 6.7  & 10.6 & 14.7 & 1086 \\
+3 & 50 & 14.1 & 24.2 & 30.9 & 2769 \\
 \hline
 \end{tabular}
 \end{table}

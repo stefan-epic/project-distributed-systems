@@ -21,10 +21,10 @@ Details: [`report/main.pdf`](report/main.pdf).
 | Path | Content |
 | :--- | :--- |
 | `shared/` | Types shared by store, gateway and tests: data model, store API (`types.ts`), client-gateway protocol (`protocol.ts`). |
-| `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit, HTTP/JSON API. |
-| `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover. |
-| `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer; the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `bench.ts` (commit latency). |
+| `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
+| `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
+| `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `bench.ts` (commit latency), `cluster.ts` (status, join, leave, fault injection). |
 | `report/` | LaTeX sources of the report (IEEE template). |
 
 ## Running
@@ -34,16 +34,24 @@ Requirements: Node.js 24 (runs the TypeScript files directly, no build step) and
 ```sh
 npm install                 # dev tools (TypeScript) and ws
 npm run typecheck
-npm test                    # 26 tests: store, gateway, client transport
+npm test                    # 43 tests: store (single node and cluster), gateways, client transport
 
-docker compose up --build -d
+docker compose up --build -d          # store1-3 (ports 7001-7003), gateway1/2 (8080/8081), client (8000)
 # game: open http://localhost:8000 in two browser windows, create a session in one, join in the other
-npm run smoke               # end-to-end: gateway restart, store kill, no lost moves
+npm run smoke               # end-to-end: kill a store node, kill the owning gateway, join store4; no lost moves
 npm run bench -- 10 200     # 10 sessions x 200 moves: commit latency p50/p95/p99
-docker compose down -v      # stop and delete the store data
+STORE_W=3 docker compose up -d        # gateways with another write quorum (default R = W = 2)
+
+docker compose --profile scale up -d store4   # extra node, outside the ring
+npm run cluster -- join store4        # copy keys to it, then make it a member
+npm run cluster -- leave store4       # copy its keys away, then remove it
+npm run cluster -- status             # membership, keys, hints and counters per node
+npm run cluster -- fault store2 300 0.1       # delay 300 ms / drop 10 % of store2's internal requests
+
+docker compose --profile scale down -v        # stop and delete all store data
 ```
 
-Without Docker: `npm run store` and `npm run gateway` in two terminals, then open `client/index.html`.
+Without Docker: `npm run store` and `npm run gateway` in two terminals (one store node, one gateway), then open `client/index.html`.
 
 ## Milestones
 
@@ -51,7 +59,7 @@ Without Docker: `npm run store` and `npm run gateway` in two terminals, then ope
 | :--- | :--- | :--- |
 | MS1 | 03.12.2026 | Architecture, interface contracts, state model, goals, research plan (done) |
 | MS2 | 10.12.2026 | Single store node with write-ahead log, gateway with sequence numbers and resume, Docker Compose, automated tests (done) |
-| MS3 | 17.12.2026 | Hash ring, N/R/W replication, read repair, hinted hand-off, join/leave, gateway failover |
+| MS3 | 17.12.2026 | Hash ring, N/R/W replication, read repair, hinted hand-off, join/leave, gateway failover (done) |
 | MS4 | 07.01.2027 | Variant B (client-assisted durability), load generator, fault injection, Prometheus/Grafana |
 | MS5 | 14.01.2027 | Experiments, plots, near-final report |
 
