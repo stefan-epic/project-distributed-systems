@@ -273,7 +273,7 @@ Store, gateway and client share the message and data types. The current state (M
 
 \textbf{Client.} The game code is unchanged. The session layer replaces the browser's WebSocket by an object with the same interface that reconnects without limit, wraps game messages into \texttt{move(cid, msg)}, keeps them until they are acknowledged, and resumes the session after a reconnect. The original client stopped receiving messages after any reconnect, because the game's message handlers stayed attached to the closed socket. A page reload still ends the session for that player, since the game state exists only in the page; acknowledged moves stay in the store.
 
-\textbf{Deployment and tests.} Docker Compose starts the store (write-ahead log on a volume), the gateway, and a web server for the client. 26 automated tests start real store and gateway instances and cover ordering, duplicates, resume, gateway and store crashes, fencing, and the fixed defects. A smoke test runs against the Compose stack, restarts the gateway container and kills the store container, and checks that every acknowledged move is still delivered.
+\textbf{Deployment and tests.} Docker Compose starts the store (write-ahead log on a volume), the gateway, and a web server for the client. 27 automated tests start real store and gateway instances and cover ordering, duplicates, resume, gateway and store crashes, fencing, and the fixed defects. A smoke test runs against the Compose stack, restarts the gateway container and kills the store container, and checks that every acknowledged move is still delivered.
 
 \section{Evaluation Setup}\label{sec:eval}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.75 to 1 page):
