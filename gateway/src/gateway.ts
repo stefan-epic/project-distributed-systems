@@ -506,7 +506,12 @@ export class Gateway {
       void Promise.resolve(work).catch((e) => {
         const code = ws.sessionCode;
         if (code) this.reset(code, e instanceof ConflictError ? `ownership lost (${e.message})` : `store error (${e.message})`);
-        else this.send(ws, { type: "error", reason: "store not available" });
+        else if (data.type === "resume") {
+          // the session could not be loaded (store not reachable): close the connection, so that
+          // the client reconnects after a pause and tries to resume again
+          this.log(`# Player ${ws.playerId}: resume failed (${(e as Error).message}), closing the connection`);
+          ws.close(1013, "store not available, try again");
+        } else this.send(ws, { type: "error", reason: "store not available" });
       });
     });
     ws.on("close", () => this.disconnected(ws));

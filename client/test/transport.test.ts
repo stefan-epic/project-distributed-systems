@@ -137,3 +137,30 @@ test("gateway list: the client follows redirects and moves on to the other gatew
   await gws[1]!.close();
   await Promise.all(nodes.map((n) => n.close()));
 });
+
+test("store down for a few seconds: the client keeps trying and the move arrives once the store is back", async () => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "nlam-down-"));
+  let store = await newStore(dir);
+  const { port } = store;
+  const gw = await gatewayOn(store);
+  const A = gameClient(gw.url);
+  const B = gameClient(gw.url);
+  await until(() => A.s.playerId && B.s.playerId);
+  A.s.send(JSON.stringify({ type: "createSession" }));
+  await until(() => A.s.code !== null);
+  B.s.send(JSON.stringify({ type: "joinSession", code: A.s.code }));
+  await until(() => B.viaOnmessage.some((m) => m.type === "sessionReady"));
+
+  await store.close(); // store crash
+  A.s.send(JSON.stringify({ type: "play", n: 1 }));
+  await sleep(3000); // the client reconnects and tries to resume while the store is still down
+  store = await newStore(dir, port);
+  await until(() => B.viaOnmessage.some((m) => m.n === 1), 10000);
+  await until(() => A.s.outbox.length === 0, 5000);
+  assert.equal(B.viaOnmessage.filter((m) => m.n === 1).length, 1);
+  A.s.close(); B.s.close();
+  await gw.close(); await store.close();
+});
