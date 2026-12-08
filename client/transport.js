@@ -29,11 +29,11 @@
       this.onopen = null;
       this.onclose = null;
       this.playerId = null;
-      this.code = null; // session code, null = not in a session
-      this.lastSeq = 0; // highest seq of the session log delivered to the game
-      this.cid = 0; // id of the last game message sent
-      this.outbox = []; // [{cid, msg}] not yet acknowledged
-      this.canSendMoves = false; // false between (re)connect and the end of resume
+      this.code = null;
+      this.lastSeq = 0;
+      this.cid = 0;
+      this.outbox = [];
+      this.canSendMoves = false;
       this.attempts = 0;
       this.stopped = false;
       this.ws = null;
@@ -51,7 +51,6 @@
         this.attempts = 0;
         this._raw({ type: "connect", id: this.playerId || undefined });
         if (this.code) {
-          // moves wait until the gateway has sent everything we missed
           this.canSendMoves = false;
           this._raw({ type: "resume", code: this.code, lastSeq: this.lastSeq });
         } else {
@@ -118,7 +117,7 @@
           this.outbox = this.outbox.filter((e) => e.cid !== m.cid);
           return;
         case "move":
-          if (m.seq <= this.lastSeq) return; // already delivered
+          if (m.seq <= this.lastSeq) return;
           this.lastSeq = m.seq;
           return this._deliver(m.msg);
         case "resumed":
@@ -129,15 +128,14 @@
           this.log("Gateway error:", m.reason);
           return;
         default:
-          return this._deliver(m); // lobby notifications: sessionReady, sessionUnready, ...
+          return this._deliver(m);
       }
     }
 
-    /** Same signature as WebSocket.send: a JSON string. */
     send(data) {
       const msg = typeof data === "string" ? JSON.parse(data) : data;
       if (LOBBY_TYPES.has(msg.type)) {
-        if (msg.type === "connect") return; // sent by the transport itself
+        if (msg.type === "connect") return; 
         if (msg.type === "cancelSession" || msg.type === "leaveSession") {
           this._raw(msg);
           this._resetSession(null, 0);
@@ -145,7 +143,6 @@
         }
         return this._raw(msg);
       }
-      // Outside a session the original server dropped game messages; so do we.
       if (!this.code) return;
       const entry = { cid: ++this.cid, msg };
       this.outbox.push(entry);

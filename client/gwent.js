@@ -2,7 +2,6 @@
 
 class Controller {}
 
-// Websocket and Server config
 let amReady = false;
 let oponentReady = false;
 let playerId = null;
@@ -23,11 +22,10 @@ socket.onmessage = async (event) => {
       console.log("Welcome");
       break;
 
-    // Oponent has joined and the session is ready
+
     case "sessionReady":
       readyButtonElem.classList.remove("disabled");
       isOponentReadyElem.classList.remove("hidden");
-      // sends the oponent which faction you're playing with
       socket.send(
         JSON.stringify({ type: "opChangeFaction", faction: dm.faction }),
       );
@@ -40,7 +38,6 @@ socket.onmessage = async (event) => {
       game.returnToCustomization();
       cancelSession();
       break;
-    // Oponent has left and the session is no longer ready
     case "sessionUnready":
       console.log("---------------------");
       console.log("Oponent left the game");
@@ -50,7 +47,6 @@ socket.onmessage = async (event) => {
 
       break;
 
-    // Oponent is ready. If you are ready begin the game immediately
     case "ready":
       player_op = new Player(1, "Oponent", data.deck);
       if (amReady) {
@@ -80,7 +76,6 @@ socket.onmessage = async (event) => {
       }
       break;
 
-    // Initializes Oponent's updated Hand and Deck
     case "deck_hand_ready":
       data.deck = fillCardElements(data.deck, player_op);
       data.hand = fillCardElements(data.hand, player_op);
@@ -89,7 +84,6 @@ socket.onmessage = async (event) => {
       player_op.deck.cards = data.deck;
       break;
 
-    // Game-start
     case "start":
       console.log("----------==o==----------");
       console.log("Match start!");
@@ -98,7 +92,6 @@ socket.onmessage = async (event) => {
       tocar("game_start", false);
       break;
 
-    // Game - Oponent plays card
     case "play":
       const card = player_op.hand.cards.find(
         (c) => c.filename === data.card.filename,
@@ -130,12 +123,10 @@ socket.onmessage = async (event) => {
       else await player_op.playCardToRow(card, row);
       break;
 
-    // Game - Oponent pass
     case "pass":
       player_op.passRound();
       break;
 
-    // Game - Oponent used the leader card
     case "useLeader":
       player_op.activateLeader();
       break;
@@ -185,7 +176,6 @@ function fillCardElements(cards, player) {
   return cards;
 }
 
-// Oponent Controller
 class ControllerOponent {
   constructor(player) {
     player.tag = "op";
@@ -194,7 +184,6 @@ class ControllerOponent {
   }
 }
 
-// Can make actions during turns like playing cards that it owns
 class Player {
   constructor(id, name, deck) {
     this.id = id;
@@ -232,7 +221,6 @@ class Player {
     x.style.backgroundImage = iconURL("deck_shield_" + deck.faction);
   }
 
-  // Sets default values
   reset() {
     this.grave.reset();
     this.hand.reset();
@@ -251,12 +239,10 @@ class Player {
     document.getElementById("gem2-" + this.tag).classList.add("gem-on");
   }
 
-  // Returns the opponent Player
   opponent() {
     return board.opponent(this);
   }
 
-  // Updates the player's total score and notifies the gamee
   updateTotal(n) {
     this.total += n;
     document.getElementById("score-total-" + this.tag).children[0].innerHTML =
@@ -264,7 +250,6 @@ class Player {
     board.updateLeader();
   }
 
-  // Puts the player in the winning state
   setWinning(isWinning) {
     if (this.winning ^ isWinning)
       document
@@ -273,14 +258,12 @@ class Player {
     this.winning = isWinning;
   }
 
-  // Puts the player in the passed state
   setPassed(hasPassed) {
     if (this.passed ^ hasPassed)
       document.getElementById("passed-" + this.tag).classList.toggle("passed");
     this.passed = hasPassed;
   }
 
-  // Sets up board for turn
   async startTurn() {
     document.getElementById("stats-" + this.tag).classList.add("current-turn");
     if (this.leaderAvailable)
@@ -291,13 +274,11 @@ class Player {
     }
   }
 
-  // Passes the round and ends the turn
   passRound() {
     this.setPassed(true);
     this.endTurn();
   }
 
-  // Plays a scorch card
   async playScorch(card) {
     await this.playCardAction(
       card,
@@ -305,7 +286,6 @@ class Player {
     );
   }
 
-  // Plays a card to a specific row
   async playCardToRow(card, row) {
     await this.playCardAction(
       card,
@@ -313,12 +293,10 @@ class Player {
     );
   }
 
-  // Plays a card to the board
   async playCard(card) {
     await this.playCardAction(card, async () => await card.autoplay(this.hand));
   }
 
-  // Shows a preview of the card being played, plays it to the board and ends the turn
   async playCardAction(card, action) {
     ui.showPreviewVisuals(card);
     await sleep(1000);
@@ -327,7 +305,6 @@ class Player {
     this.endTurn();
   }
 
-  // Handles end of turn visuals and behavior the notifies the game
   endTurn() {
     if (!this.passed && !this.canPlay()) this.setPassed(true);
     if (this === player_me) {
@@ -340,7 +317,6 @@ class Player {
     game.endTurn();
   }
 
-  // Tells the the Player if it won the round. May damage health.
   endRound(win) {
     if (!win) {
       if (this.health < 1) return;
@@ -353,12 +329,10 @@ class Player {
     this.setWinning(false);
   }
 
-  // Returns true if the Player can make any action other than passing
   canPlay() {
     return this.hand.cards.length > 0 || this.leaderAvailable;
   }
 
-  // Use a leader's Activate ability, then disable the leader
   async activateLeader() {
     ui.showPreviewVisuals(this.leader);
     await sleep(1500);
@@ -368,7 +342,6 @@ class Player {
     this.endTurn();
   }
 
-  // Disable access to leader ability and toggles leader visuals to off state
   disableLeader() {
     this.leaderAvailable = false;
     let elem = this.elem_leader.cloneNode(true);
@@ -383,7 +356,6 @@ class Player {
     );
   }
 
-  // Enable access to leader ability and toggles leader visuals to on state
   enableLeader() {
     this.leaderAvailable = this.leader.activated.length > 0;
     let elem = this.elem_leader.cloneNode(true);
@@ -406,30 +378,24 @@ class Player {
         false,
       );
     }
-
-    // TODO set crown color
   }
 }
 
-// Handles the adding, removing and formatting of cards in a container
 class CardContainer {
   constructor(elem) {
     this.elem = elem;
     this.cards = [];
   }
 
-  // Returns the first card that satisfies the predcicate. Does not modify container.
   findCard(predicate) {
     for (let i = this.cards.length - 1; i >= 0; --i)
       if (predicate(this.cards[i])) return this.cards[i];
   }
 
-  // Returns a list of cards that satisfy the predicate. Does not modify container.
   findCards(predicate) {
     return this.cards.filter(predicate);
   }
 
-  // Returns a list of up to n cards that satisfy the predicate. Does not modify container.
   findCardsRandom(predicate, n) {
     let valid = predicate ? this.cards.filter(predicate) : this.cards;
     if (valid.length === 0) return [];
@@ -442,32 +408,27 @@ class CardContainer {
     return out;
   }
 
-  // Removes and returns a list of cards that satisy the predicate.
   getCards(predicate) {
     return this.cards
       .reduce((a, c, i) => (predicate(c, i) ? [i] : []).concat(a), [])
       .map((i) => this.removeCard(i));
   }
 
-  // Removes and returns a card that satisfies the predicate.
   getCard(predicate) {
     for (let i = this.cards.length - 1; i >= 0; --i)
       if (predicate(this.cards[i])) return this.removeCard(i);
   }
 
-  // Removes and returns any cards up to n that satisfy the predicate.
   getCardsRandom(predicate, n) {
     return this.findCardsRandom(predicate, n).map((c) => this.removeCard(c));
   }
 
-  // Adds a card to the container along with its associated HTML element.
   addCard(card, index) {
     this.cards.push(card);
     this.addCardElement(card, index ? index : 0);
     this.resize();
   }
 
-  // Removes a card from the container along with its associated HTML element.
   removeCard(card, index) {
     if (this.cards.length === 0)
       throw "Cannot draw from empty " + this.constructor.name;
@@ -480,21 +441,18 @@ class CardContainer {
     return card;
   }
 
-  // Adds a card to a pre-sorted CardContainer
   addCardSorted(card, index) {
     let i = index ?? this.getSortedIndex(card);
     this.cards.splice(i, 0, card);
     return i;
   }
 
-  // Returns the expected index of a card in a sorted CardContainer
   getSortedIndex(card) {
     for (var i = 0; i < this.cards.length; ++i)
       if (Card.compare(card, this.cards[i]) < 0) break;
     return i;
   }
 
-  // Adds a card to a random index of the CardContainer
   addCardRandom(card) {
     this.cards.push(card);
     let index = randomInt(this.cards.length);
@@ -506,12 +464,10 @@ class CardContainer {
     return index;
   }
 
-  // Removes the HTML elemenet associated with the card from this CardContainer
   removeCardElement(card, index) {
     if (this.elem) this.elem.removeChild(card.elem);
   }
 
-  // Adds the HTML elemenet associated with the card to this CardContainer
   addCardElement(card, index) {
     if (this.elem) {
       if (index === this.cards.length) thise.elem.appendChild(card.elem);
@@ -519,10 +475,8 @@ class CardContainer {
     }
   }
 
-  // Empty function to be overried by subclasses that resize their content
   resize() {}
 
-  // Modifies the margin of card elements inside a row-like container to stack properly
   resizeCardContainer(overlap_count, gap, coef) {
     let n = this.elem.children.length;
     let param =
@@ -545,18 +499,15 @@ class CardContainer {
     }
   }
 
-  // Allows the row to be clicked
   setSelectable() {
     this.elem.classList.add("row-selectable");
   }
 
-  // Disallows the row to be clicked
   clearSelectable() {
     this.elem.classList.remove("row-selectable");
     for (card in this.cards) card.elem.classList.add("noclick");
   }
 
-  // Returns the container to its default, empty state
   reset() {
     while (this.cards.length) this.removeCard(0);
     if (this.elem)
@@ -565,7 +516,6 @@ class CardContainer {
   }
 }
 
-// Contians all used cards in the order that they were discarded
 class Grave extends CardContainer {
   constructor(elem) {
     super(elem);
@@ -578,13 +528,11 @@ class Grave extends CardContainer {
     super.addCard(card, this.cards.length);
   }
 
-  // Override
   removeCard(card) {
     let n = isNumber(card) ? card : this.cards.indexOf(card);
     return super.removeCard(card, n);
   }
 
-  // Override
   removeCardElement(card, index) {
     card.elem.style.left = "";
     super.removeCardElement(card, index);
@@ -595,13 +543,11 @@ class Grave extends CardContainer {
     }, 500);
   }
 
-  // Offsets the card element in the deck
   setCardOffset(card, n) {
     card.elem.style.left = -0.03 * n + "vw";
   }
 }
 
-// Contains a randomized set of cards to be drawn from
 class Deck extends CardContainer {
   constructor(faction, elem) {
     super(elem);
@@ -613,7 +559,6 @@ class Deck extends CardContainer {
     this.elem.appendChild(this.counter);
   }
 
-  // Creates duplicates of cards with a count of more than one, then initializes deck
   initializeFromID(card_id_list, player) {
     this.initialize(
       card_id_list.reduce(
@@ -628,7 +573,6 @@ class Deck extends CardContainer {
     }
   }
 
-  // Populates a deck with a list of card data and associated those cards with the owner of this deck.
   initialize(card_data_list, player) {
     for (let i = 0; i < card_data_list.length; ++i) {
       let card = new Card(card_data_list[i], player);
@@ -639,14 +583,12 @@ class Deck extends CardContainer {
     this.resize();
   }
 
-  // Override
   addCard(card) {
     this.addCardRandom(card);
     this.addCardElement();
     this.resize();
   }
 
-  // Sends the top card from the Deck to the Hand
   async draw(hand) {
     let drawnCard = null;
     tocar("game_buy", false);
@@ -661,13 +603,11 @@ class Deck extends CardContainer {
     if (drawnCard !== null) return drawnCard;
   }
 
-  // Draws a card and sends it to the container before adding a card from the container back to the deck.
   swap(container, card) {
     container.addCard(this.removeCard(0));
     this.addCard(card);
   }
 
-  // Override
   addCardElement() {
     let elem = document.createElement("div");
     elem.classList.add("deck-card");
@@ -676,31 +616,26 @@ class Deck extends CardContainer {
     this.elem.insertBefore(elem, this.counter);
   }
 
-  // Override
   removeCardElement() {
     this.elem.removeChild(this.elem.children[this.cards.length]).style.left =
       "";
   }
 
-  // Offsets the card element in the deck
   setCardOffset(elem, n) {
     elem.style.left = -0.03 * n + "vw";
   }
 
-  // Override
   resize() {
     this.counter.innerHTML = this.cards.length;
     this.setCardOffset(this.counter, this.cards.length);
   }
 
-  // Override
   reset() {
     super.reset();
     this.elem.appendChild(this.counter);
   }
 }
 
-// Hand used by Oponent. Has an offscreen HTML element for card transitions.
 class HandOponent extends CardContainer {
   constructor() {
     super(undefined);
@@ -712,28 +647,24 @@ class HandOponent extends CardContainer {
   }
 }
 
-// Hand used by current player
 class Hand extends CardContainer {
   constructor(elem) {
     super(elem);
     this.counter = document.getElementById("hand-count-me");
   }
 
-  // Override
   addCard(card) {
     let i = this.addCardSorted(card);
     this.addCardElement(card, i);
     this.resize();
   }
 
-  // Override
   resize() {
     this.counter.innerHTML = this.cards.length;
     this.resizeCardContainer(11, 0.075, 0.00225);
   }
 }
 
-// Contains active cards and effects. Calculates the current score of each card and the row.
 class Row extends CardContainer {
   constructor(elem) {
     super(elem.getElementsByClassName("row-cards")[0]);
@@ -764,7 +695,6 @@ class Row extends CardContainer {
     });
   }
 
-  // Override
   async addCard(card) {
     let index = undefined;
     if (card.isSpecial()) {
@@ -783,7 +713,6 @@ class Row extends CardContainer {
     return index;
   }
 
-  // Override
   removeCard(card) {
     card = isNumber(card)
       ? card === -1
@@ -803,7 +732,6 @@ class Row extends CardContainer {
     return card;
   }
 
-  // Override
   removeCardElement(card, index) {
     super.removeCardElement(card, index);
     let x = card.elem;
@@ -811,7 +739,6 @@ class Row extends CardContainer {
     x.classList.remove("noclick");
   }
 
-  // Updates a card's effect on the row
   updateState(card, activate) {
     for (let x of card.abilities) {
       switch (x) {
@@ -828,7 +755,6 @@ class Row extends CardContainer {
     }
   }
 
-  // Activates weather effect and visuals
   addOverlay(overlay) {
     var som =
       overlay == "fog" || overlay == "rain"
@@ -844,7 +770,6 @@ class Row extends CardContainer {
     this.updateScore();
   }
 
-  // Deactivates weather effect and visuals
   removeOverlay(overlay) {
     this.effects.weather = false;
     this.elem_parent
@@ -853,12 +778,10 @@ class Row extends CardContainer {
     this.updateScore();
   }
 
-  // Override
   resize() {
     this.resizeCardContainer(10, 0.075, 0.00325);
   }
 
-  // Updates the row's score by summing the current power of its cards
   updateScore() {
     let total = 0;
     for (let card of this.cards) {
@@ -872,14 +795,12 @@ class Row extends CardContainer {
       this.total;
   }
 
-  // Calculates and set the card's current power
   cardScore(card) {
     let total = this.calcCardScore(card);
     card.setPower(total);
     return total;
   }
 
-  // Calculates the current power of a card affected by row affects
   calcCardScore(card) {
     if (card.name === "decoy") return 0;
     let total = card.basePower;
@@ -897,7 +818,6 @@ class Row extends CardContainer {
     return total;
   }
 
-  // Applies a temporary leader horn affect that is removed at the end of the round
   async leaderHorn() {
     if (this.special !== null) return;
     let horn = new Card(card_dict[5], null);
@@ -905,7 +825,6 @@ class Row extends CardContainer {
     game.roundEnd.push(() => this.removeCard(horn));
   }
 
-  // Applies a local scorch effect to this row
   async scorch() {
     if (this.total >= 10)
       await Promise.all(
@@ -916,7 +835,6 @@ class Row extends CardContainer {
       );
   }
 
-  // Removes all cards and effects from this row
   clear() {
     if (this.special != null) board.toGrave(this.special, this);
     this.cards
@@ -924,7 +842,6 @@ class Row extends CardContainer {
       .forEach((c) => board.toGrave(c, this));
   }
 
-  // Returns all regular unit cards with the heighest power
   maxUnits() {
     let max = [];
     for (let i = 0; i < this.cards.length; ++i) {
@@ -936,14 +853,12 @@ class Row extends CardContainer {
     return max;
   }
 
-  // Override
   reset() {
     super.reset();
     while (this.special) this.removeCard(this.special);
     while (this.elem_special.firstChild)
       this.elem_special.removeChild(this.elem_speical.firstChild);
     this.total = 0;
-    //["rain","fog","frost"].forEach( w => this.removeOverlay(w) );
     this.effects = {
       weather: false,
       bond: {},
@@ -954,7 +869,6 @@ class Row extends CardContainer {
   }
 }
 
-// Handles how weather effects are added and removed
 class Weather extends CardContainer {
   constructor(elem) {
     super(document.getElementById("weather"));
@@ -970,12 +884,10 @@ class Weather extends CardContainer {
     this.elem.addEventListener("click", () => ui.selectRow(this), false);
   }
 
-  // Adds a card if unique and clears all weather if 'clear weather' card added
   async addCard(card) {
     super.addCard(card);
     card.elem.classList.add("noclick");
     if (card.name === "Clear Weather") {
-      // TODO Sunlight animation
       tocar("clear", false);
       await sleep(500);
       this.clearWeather();
@@ -996,7 +908,6 @@ class Weather extends CardContainer {
     await sleep(750);
   }
 
-  // Override
   removeCard(card) {
     card = super.removeCard(card);
     card.elem.classList.remove("noclick");
@@ -1008,8 +919,6 @@ class Weather extends CardContainer {
     return card;
   }
 
-  // Checks if a card's abilities are a weather type. If the predicate is met, perfom the action
-  // on the type's associated rows
   changeWeather(card, predicate, action) {
     for (let x of card.abilities) {
       if (x in this.types && predicate(x)) {
@@ -1018,7 +927,6 @@ class Weather extends CardContainer {
     }
   }
 
-  // Removes all weather effects and cards
   async clearWeather() {
     await Promise.all(
       this.cards
@@ -1027,12 +935,10 @@ class Weather extends CardContainer {
     );
   }
 
-  // Override
   resize() {
     this.resizeCardContainer(4, 0.075, 0.045);
   }
 
-  // Override
   reset() {
     super.reset();
     Object.keys(this.types).map((t) => (this.types[t].count = 0));
@@ -1052,12 +958,10 @@ class Board {
     }
   }
 
-  // Get the opponent of this Player
   opponent(player) {
     return player === player_me ? player_op : player_me;
   }
 
-  // Finds the first card by a given filename; If none are found returns null
   findCardByName(filename, targetRow = null) {
     let foundCard = null;
     for (const row of board.row) {
@@ -1069,34 +973,28 @@ class Board {
     return foundCard ?? null;
   }
 
-  // Sends and translates a card from the source to the Deck of the card's holder
   async toDeck(card, source) {
     tocar("discard", false);
     await this.moveTo(card, "deck", source);
   }
 
-  // Sends and translates a card from the source to the Grave of the card's holder
   async toGrave(card, source) {
     await this.moveTo(card, "grave", source);
   }
 
-  // Sends and translates a card from the source to the Hand of the card's holder
   async toHand(card, source) {
     await this.moveTo(card, "hand", source);
   }
 
-  // Sends and translates a card from the source to Weather
   async toWeather(card, source) {
     await this.moveTo(card, weather, source);
   }
 
-  // Sends and translates a card from the source to the Deck of the card's combat row
   async toRow(card, source) {
     let row = card.row === "agile" ? "close" : card.row ? card.row : "close";
     await this.moveTo(card, row, source);
   }
 
-  // Sends and translates a card from the source to a specified row name or CardContainer
   async moveTo(card, dest, source) {
     if (isString(dest)) dest = this.getRow(card, dest);
 
@@ -1107,7 +1005,6 @@ class Board {
     await dest.addCard(source ? source.removeCard(card) : card);
   }
 
-  // Sends and translates a card from the source to a row name associated with the passed player
   async addCardToRow(card, row_name, player, source) {
     let row = this.getRow(card, row_name, player);
     try {
@@ -1117,7 +1014,6 @@ class Board {
     await row.addCard(card);
   }
 
-  // Returns the CardCard associated with the row name that the card would be sent to
   getRow(card, row_name, player) {
     player = player ? player : card ? card.holder : player_me;
     let isMe = player === player_me;
@@ -1149,7 +1045,6 @@ class Board {
     }
   }
 
-  // Updates which player currently is in the lead
   updateLeader() {
     let dif = player_me.total - player_op.total;
     player_me.setWinning(dif > 0);
@@ -1192,7 +1087,6 @@ class Game {
     board.row.forEach((r) => r.reset());
   }
 
-  // Sets up player faction abilities and psasive leader abilities
   initPlayers(p1, p2) {
     let l1 = ability_dict[p1.leader.abilities[0]];
     let l2 = ability_dict[p2.leader.abilities[0]];
@@ -1227,7 +1121,6 @@ class Game {
     }
   }
 
-  // Initializes player abilities, hands and waits for cointoss
   async startGame() {
     gameStartControlsElem.classList.add("hide");
     isOponentReadyElem.classList.add("hidden");
@@ -1281,7 +1174,6 @@ class Game {
     }
   }
 
-  // Determines who starts first
   async coinToss() {
     return new Promise((resolve) => {
       const handleMessage = async (event) => {
@@ -1309,7 +1201,6 @@ class Game {
     });
   }
 
-  // Allows the player to swap out up to two cards from their iniitial hand
   async initialRedraw() {
     await ui.queueCarousel(
       player_me.hand,
@@ -1336,7 +1227,6 @@ class Game {
     );
   }
 
-  // Initiates a new round of the game
   async startRound() {
     this.roundCount++;
     this.currPlayer =
@@ -1359,7 +1249,6 @@ class Game {
     this.startTurn();
   }
 
-  // Starts a new turn. Enables client interraction in client's turn.
   async startTurn() {
     await this.runEffects(this.turnStart);
     if (!this.currPlayer.opponent().passed) {
@@ -1380,7 +1269,6 @@ class Game {
     this.currPlayer.startTurn();
   }
 
-  // Ends the current turn and may end round. Disables client interraction in client's turn.
   async endTurn() {
     if (this.currPlayer === player_me) ui.enablePlayer(false);
     await this.runEffects(this.turnEnd);
@@ -1390,7 +1278,6 @@ class Game {
     else this.startTurn();
   }
 
-  // Ends the round and may end the game. Determines final scores and the round winner.
   async endRound() {
     let dif = player_me.total - player_op.total;
     if (dif === 0) {
@@ -1424,7 +1311,6 @@ class Game {
     else this.startRound();
   }
 
-  // Sets up and displays the end-game screen
   async endGame() {
     readyButtonElem.classList.remove("ready");
     let endScreen = document.getElementById("end-screen");
@@ -1464,7 +1350,6 @@ class Game {
     ui.enablePlayer(true);
   }
 
-  // Returns the client to the deck customization screen
   returnToCustomization() {
     socket.send(JSON.stringify({ type: "unReady" }));
     amReady = false;
@@ -1482,7 +1367,6 @@ class Game {
     gameStartControlsElem.classList.remove("hide");
   }
 
-  // Restarts the last game with the same decks
   restartGame() {
     this.reset();
     player_me.reset();
@@ -1491,7 +1375,6 @@ class Game {
     this.startGame();
   }
 
-  // Executes effects in list. If effect returns true, effect is removed.
   async runEffects(effects) {
     for (let i = effects.length - 1; i >= 0; --i) {
       let effect = effects[i];
@@ -1500,7 +1383,6 @@ class Game {
   }
 }
 
-// Contains information and behavior of a Card
 class Card {
   constructor(card_data, player) {
     this.name = card_data.name;
@@ -1546,12 +1428,10 @@ class Card {
     this.elem = this.createCardElem(this);
   }
 
-  // Returns the identifier for this type of card
   id() {
     return this.name;
   }
 
-  // Sets and displays the current power of this card
   setPower(n) {
     if (this.name === "Decoy") return;
     let elem = this.elem.children[0].children[0];
@@ -1563,17 +1443,14 @@ class Card {
       n > this.basePower ? "goldenrod" : n < this.basePower ? "red" : "";
   }
 
-  // Resets the power of this card to default
   resetPower() {
     this.setPower(this.basePower);
   }
 
-  // Automatically sends and translates this card to its apropriate row from the passed source
   async autoplay(source) {
     await board.toRow(this, source);
   }
 
-  // Animates an ability effect
   async animate(name, bFade = true, bExpand = true) {
     var guia = {
       medic: "med",
@@ -1622,7 +1499,6 @@ class Card {
     anim.style.backgroundImage = "";
   }
 
-  // Animates the scorch effect
   async scorch(name) {
     let anim = this.elem.children[3];
     anim.style.backgroundSize = "cover";
@@ -1639,7 +1515,6 @@ class Card {
     anim.style.backgroundImage = "";
   }
 
-  // Returns true if this is a combat card that is not a Hero
   isUnit() {
     return (
       !this.hero &&
@@ -1650,12 +1525,10 @@ class Card {
     );
   }
 
-  // Returns true if card is sent to a Row's special slot
   isSpecial() {
     return this.name === "Commander's Horn" || this.name === "Mardroeme";
   }
 
-  // Compares by type then power then name
   static compare(a, b) {
     var dif = factionRank(a) - factionRank(b);
     if (dif !== 0) return dif;
@@ -1668,7 +1541,6 @@ class Card {
     }
   }
 
-  // Creates an HTML element based on the card's properties
   createCardElem(card) {
     let elem = document.createElement("div");
     elem.style.backgroundImage = smallURL(card.faction + "_" + card.filename);
@@ -1724,12 +1596,11 @@ class Card {
     } else if (card.row === "agile")
       abi.style.backgroundImage = iconURL("card_ability_" + "agile");
 
-    elem.appendChild(document.createElement("div")); // animation overlay
+    elem.appendChild(document.createElement("div"));
     return elem;
   }
 }
 
-// Handles notifications and client interration with menus
 class UI {
   constructor() {
     this.notificationQueue = [];
@@ -1764,7 +1635,6 @@ class UI {
     else main.add("noclick");
   }
 
-  // Initializes the youtube background music object
   initYouTube() {
     this.youtube = new YT.Player("youtube", {
       videoId: "UE9fPWy1_o4",
@@ -1797,7 +1667,6 @@ class UI {
     }
   }
 
-  // Called when client toggles the music
   toggleMusic() {
     if (this.youtube.getPlayerState() !== YT.PlayerState.PLAYING)
       iniciarMusica();
@@ -1807,7 +1676,6 @@ class UI {
     }
   }
 
-  // Enables or disables backgorund music
   setYouTubeEnabled(enable) {
     if (this.ytActive === enable) return;
     if (enable && !this.mute) ui.youtube.playVideo();
@@ -1815,7 +1683,6 @@ class UI {
     this.ytActive = enable;
   }
 
-  // Called when the player selects a selectable card
   async selectCard(card) {
     let row = this.lastRow;
     let pCard = this.previewCard;
@@ -1846,8 +1713,6 @@ class UI {
     }
   }
 
-  // Called when the player selects a selectable CardContainer
-  // LEO - aqui de fato coloca a carta na coluna.
   async selectRow(row, oponentCard = null) {
     this.lastRow = row;
 
@@ -1890,13 +1755,11 @@ class UI {
     holder.endTurn();
   }
 
-  // Called when the client cancels out of a card-preview
   cancel() {
     tocar("discard", false);
     this.hidePreview();
   }
 
-  // Displays a card preview then enables and highlights potential card destinations
   showPreview(card) {
     tocar("explaining", false);
     this.showPreviewVisuals(card);
@@ -1904,7 +1767,6 @@ class UI {
     document.getElementById("click-background").classList.remove("noclick");
   }
 
-  // Sets up the graphics and description for a card preview
   showPreviewVisuals(card) {
     this.previewCard = card;
     this.preview.classList.remove("hide");
@@ -1914,7 +1776,6 @@ class UI {
     this.setDescription(card, desc_elem);
   }
 
-  // Hides the card preview then disables and removes highlighting from card destinations
   hidePreview() {
     document.getElementById("click-background").classList.add("noclick");
     player_me.hand.cards.forEach((c) => c.elem.classList.remove("noclick"));
@@ -1925,7 +1786,6 @@ class UI {
     this.lastRow = null;
   }
 
-  // Sets up description window for a card
   setDescription(card, desc) {
     if (
       card.hero ||
@@ -1956,7 +1816,6 @@ class UI {
     }
   }
 
-  // add notification to queue and run it
   async notification(name, duration) {
     return new Promise((resolve) => {
       this.notificationQueue.push({ name, duration, resolve });
@@ -1975,7 +1834,7 @@ class UI {
       resolve();
     } catch (error) {
       console.error("Notification error:", error);
-      resolve(); // does not stop in case of error
+      resolve();
     }
 
     this.isNotifying = false;
@@ -1983,7 +1842,6 @@ class UI {
   }
 
   async showNotification(name, duration) {
-    // Clear previous notification, if any
     await this.clearCurrentNotification();
 
     if (!duration) duration = 1200;
@@ -2017,7 +1875,6 @@ class UI {
       this.notif_elem.children[0].id = "notif-" + name;
     }
 
-    // Resets the opacity visual
     if (this.notif_elem) {
       this.notif_elem.style.opacity = "0";
       this.notif_elem.style.display = "flex";
@@ -2025,7 +1882,6 @@ class UI {
 
     await fadeIn(this.notif_elem, fadeSpeed);
 
-    // Store the timeout for cleanup
     return new Promise((resolve) => {
       this.currentNotification = {
         timeout: setTimeout(async () => {
@@ -2040,7 +1896,7 @@ class UI {
   async clearCurrentNotification() {
     if (this.currentNotification) {
       clearTimeout(this.currentNotification.timeout);
-      await this.fadeOutAndHide(50); // should fade out fast
+      await this.fadeOutAndHide(50);
       this.currentNotification = null;
     }
   }
@@ -2052,14 +1908,12 @@ class UI {
         this.notif_elem.style.display = "none";
         this.notif_elem.style.opacity = "0";
       } catch (error) {
-        // force hide in case of error
         this.notif_elem.style.display = "none";
         this.notif_elem.style.opacity = "0";
       }
     }
   }
 
-  // Displays a cancellable Carousel for a single card
   async viewCard(card, action) {
     if (card === null) return;
     let container = new CardContainer();
@@ -2067,7 +1921,6 @@ class UI {
     await this.viewCardsInContainer(container, action);
   }
 
-  // Displays a cancellable Carousel for all cards in a container
   async viewCardsInContainer(container, action) {
     action = action
       ? action
@@ -2079,8 +1932,6 @@ class UI {
     socket.send(JSON.stringify({ type: "containerClosed" }));
   }
 
-  // Displays a Carousel menu of filtered container items that match the predicate.
-  // Suspends gameplay until the Carousel is closed.
   async queueCarousel(
     container,
     count,
@@ -2107,20 +1958,17 @@ class UI {
     await sleepUntil(() => this.carousels.length === 0 && !Carousel.curr, 100);
   }
 
-  // Starts the next queued Carousel
   quitCarousel() {
     if (this.carousels.length > 0) {
       this.carousels.shift().start();
     }
   }
 
-  // Displays a custom confirmation menu
   async popup(yesName, yes, noName, no, title, description) {
     let p = new Popup(yesName, yes, noName, no, title, description);
     await sleepUntil(() => !Popup.curr);
   }
 
-  // Enables or disables selection and highlighting of rows specific to the card
   setSelectable(card, enable) {
     if (!enable) {
       for (let row of board.row) {
@@ -2205,9 +2053,6 @@ class UI {
   }
 }
 
-// Displays up to 5 cards for the client to cycle through and select to perform an action
-// Clicking the middle card performs the action on that card "count" times
-// Clicking adejacent cards shifts the menu to focus on that card
 class Carousel {
   constructor(
     container,
@@ -2248,7 +2093,6 @@ class Carousel {
     this.title_elem = this.elem.children[2];
   }
 
-  // Initializes the current Carousel
   start() {
     if (!this.elem) return;
     this.indices = this.container.cards.reduce(
@@ -2276,14 +2120,12 @@ class Carousel {
     tocar("explaining", false);
   }
 
-  // Called by the client to cycle cards displayed by n
   shift(event, n) {
     (event || window.event).stopPropagation();
     this.index = Math.max(0, Math.min(this.indices.length - 1, this.index + n));
     this.update();
   }
 
-  // Called by client to perform action on the middle card in focus
   async select(event) {
     (event || window.event).stopPropagation();
     --this.count;
@@ -2325,7 +2167,6 @@ class Carousel {
     this.update();
   }
 
-  // Called by client to exit out of the current Carousel if allowed. Enables player interraction.
   cancel() {
     if (this.bExit) {
       this.cancelled = true;
@@ -2335,12 +2176,10 @@ class Carousel {
     ui.enablePlayer(true);
   }
 
-  // Returns true if there are no more cards to view or select
   isLastSelection() {
     return this.count <= 0 || this.indices.length === 0;
   }
 
-  // Updates the visuals of the current selection of cards
   update() {
     this.indices = this.container.cards.reduce(
       (a, c, i) => (!this.predicate || this.predicate(c) ? a.concat([i]) : a),
@@ -2368,7 +2207,6 @@ class Carousel {
     );
   }
 
-  // Clears and quits the current carousel
   exit() {
     for (let x of this.previews) x.style.backgroundImage = "";
     this.elem.classList.add("hide");
@@ -2376,18 +2214,15 @@ class Carousel {
     ui.quitCarousel();
   }
 
-  // Statically sets the current carousel
   static setCurrent(curr) {
     this.curr = curr;
   }
 
-  // Statically clears the current carousel
   static clearCurrent() {
     this.curr = null;
   }
 }
 
-// Custom confirmation windows
 class Popup {
   constructor(yesName, yes, noName, no, header, description) {
     this.yes = yes ? yes : () => {};
@@ -2405,31 +2240,26 @@ class Popup {
     ui.enablePlayer(true);
   }
 
-  // Sets this as the current popup window
   static setCurrent(curr) {
     this.curr = curr;
   }
 
-  // Unsets this as the current popup window
   static clearCurrent() {
     this.curr = null;
   }
 
-  // Called when client selects the positive aciton
   selectYes() {
     this.clear();
     this.yes();
     return true;
   }
 
-  // Called when client selects the negative option
   selectNo() {
     this.clear();
     this.no();
     return false;
   }
 
-  // Clears the popup and diables player interraction
   clear() {
     ui.enablePlayer(false);
     this.elem.classList.add("hide");
@@ -2437,7 +2267,7 @@ class Popup {
   }
 }
 
-// Screen used to customize, import and export deck contents
+
 class DeckMaker {
   constructor() {
     this.elem = customizationElem;
@@ -2480,7 +2310,6 @@ class DeckMaker {
     this.update();
   }
 
-  // Called when client selects a deck faction. Clears previous cards and makes valid cards available.
   setFaction(faction_name, silent) {
     if (!silent && this.faction === faction_name) return false;
     if (!silent) {
@@ -2521,7 +2350,6 @@ class DeckMaker {
     return true;
   }
 
-  // Called when client selects a leader for their deck
   setLeader(index) {
     this.leader = this.leaders.find((l) => l.index == index);
     this.leader_elem.children[1].style.backgroundImage = largeURL(
@@ -2529,8 +2357,6 @@ class DeckMaker {
     );
   }
 
-  // Constructs a bank of cards that can be used by the faction's deck.
-  // If a deck is provided, will not add cards to bank that are already in the deck.
   makeBank(faction, deck) {
     this.clear();
     let cards = card_dict
@@ -2565,7 +2391,6 @@ class DeckMaker {
     });
   }
 
-  // Creates HTML elements for the card previews
   makePreview(index, num, container_elem, cards) {
     let card_data = card_dict[index];
 
@@ -2588,7 +2413,6 @@ class DeckMaker {
     return bankID;
   }
 
-  // Updates the card preview elements when any changes are made to the deck
   update() {
     for (let x of this.bank) {
       if (x.count) x.elem.classList.remove("hide");
@@ -2622,7 +2446,6 @@ class DeckMaker {
     this.updateStats();
   }
 
-  // Updates and displays the statistics describing the cards currently in the deck
   updateStats() {
     let stats = document.getElementById("deck-stats");
     stats.children[1].innerHTML = this.stats.total;
@@ -2636,7 +2459,6 @@ class DeckMaker {
     stats.children[5].style.color = this.stats.special > 10 ? "red" : "";
   }
 
-  // Opens a Carousel to allow the client to select a leader for their deck
   selectLeader() {
     let container = new CardContainer();
     container.cards = this.leaders.map((c) => {
@@ -2664,7 +2486,7 @@ class DeckMaker {
     Carousel.curr.update();
   }
 
-  // Opens a Carousel to allow the client to select a faction for their deck
+
   selectFaction() {
     let container = new CardContainer();
     container.cards = Object.keys(factions).map((f) => {
@@ -2708,7 +2530,6 @@ class DeckMaker {
     Carousel.curr.update();
   }
 
-  // Called when client selects s a preview card. Moves it from bank to deck or vice-versa then updates;
   select(index, isBank) {
     if (isBank) {
       tocar("menu_buy", false);
@@ -2722,19 +2543,16 @@ class DeckMaker {
     this.update();
   }
 
-  // Adds a card to container (Bank or deck)
   add(index, cards) {
     let id = cards[index];
     id.elem.children[0].innerHTML = ++id.count;
   }
 
-  // Removes a card from container (bank or deck)
   remove(index, cards) {
     let id = cards[index];
     id.elem.children[0].innerHTML = --id.count;
   }
 
-  // Removes all elements in the bank and deck
   clear() {
     while (this.bank_elem.firstChild)
       this.bank_elem.removeChild(this.bank_elem.firstChild);
@@ -2745,7 +2563,6 @@ class DeckMaker {
     this.stats = {};
   }
 
-  // Verifies current deck, creates the players and their decks, then starts a new game
   async startNewGame() {
     if (amReady) {
       amReady = false;
@@ -2782,7 +2599,6 @@ class DeckMaker {
     }
   }
 
-  // Converts the current deck to a JSON string
   deckToJSON() {
     let obj = {
       faction: this.faction,
@@ -2794,7 +2610,6 @@ class DeckMaker {
     return JSON.stringify(obj);
   }
 
-  // Called by the client to download the current deck as a JSON file
   downloadDeck() {
     let json = this.deckToJSON();
     let str = "data:text/json;charset=utf-8," + encodeURIComponent(json);
@@ -2804,7 +2619,6 @@ class DeckMaker {
     hidden_elem.click();
   }
 
-  // Called by the client to upload a JSON file representing a new deck
   uploadDeck() {
     let files = document.getElementById("add-file").files;
     if (files.length <= 0) return false;
@@ -2820,8 +2634,6 @@ class DeckMaker {
     document.getElementById("add-file").value = "";
   }
 
-  // Creates a deck from a JSON file's contents and sets that as the current deck
-  // Notifies client with warnings if the deck is invalid
   deckFromJSON(json) {
     let deck;
     try {
@@ -2897,7 +2709,6 @@ class DeckMaker {
   }
 }
 
-// Translates a card between two containers
 async function translateTo(card, container_source, container_dest) {
   if (!container_dest || !container_source) return;
   if (container_dest === player_op.hand && container_source === player_op.deck)
@@ -2945,12 +2756,10 @@ async function translateTo(card, container_source, container_dest) {
     y *= 7 / 8;
   await translate(elem, x, y);
 
-  // Returns true if the element is visible in the viewport
   function isInDocument(elem) {
     return elem.getBoundingClientRect().width !== 0;
   }
 
-  // Returns the true offset of a nested element in the viewport
   function trueOffset(elem, left) {
     let total = 0;
     let curr = elem;
@@ -2967,7 +2776,6 @@ async function translateTo(card, container_source, container_dest) {
     return trueOffset(elem, false);
   }
 
-  // Returns the source container's element to transition from
   function getSourceElem(card, source, dest) {
     if (source instanceof HandOponent) return source.hidden_elem;
     if (source instanceof Deck)
@@ -2975,7 +2783,7 @@ async function translateTo(card, container_source, container_dest) {
     return source.elem;
   }
 
-  // Returns the destination container's element to transition to
+
   function getDestinationElem(card, source, dest) {
     if (dest instanceof HandOponent) return dest.hidden_elem;
     if (card.isSpecial() && dest instanceof Row) return dest.elem_special;
@@ -2993,7 +2801,6 @@ async function translateTo(card, container_source, container_dest) {
   }
 }
 
-// Translates an element by x from the left and y from the top
 async function translate(elem, x, y) {
   let vw100 = 100 / document.getElementById("dimensions").offsetWidth;
   x *= vw100;
@@ -3009,17 +2816,15 @@ async function translate(elem, x, y) {
   elem.style.marginRight = margin;
 }
 
-// Fades out an element until hidden over the duration
 async function fadeOut(elem, duration, delay) {
   await fade(false, elem, duration, delay);
 }
 
-// Fades in an element until opaque over the duration
 async function fadeIn(elem, duration, delay) {
   await fade(true, elem, duration, delay);
 }
 
-// Fades an element over a duration
+
 async function fade(fadeIn, elem, dur, delay) {
   if (delay) await sleep(delay);
   let op = fadeIn ? 0.1 : 1;
@@ -3043,7 +2848,6 @@ async function fade(fadeIn, elem, dur, delay) {
   }, dur / 24);
 }
 
-//      Get Image paths
 function iconURL(name, ext = "png") {
   return imgURL("icons/" + name, ext);
 }
@@ -3057,28 +2861,23 @@ function imgURL(path, ext) {
   return "url('img/" + path + "." + ext;
 }
 
-// Returns true if n is an Number
 function isNumber(n) {
   return !isNaN(parseFloat(n)) && isFinite(n);
 }
 
-// Returns true if s is a String
 function isString(s) {
   return typeof s === "string" || s instanceof String;
 }
 
-// Returns a random integer in the range [0,n)
 function randomInt(n) {
   return Math.floor(Math.random() * n);
 }
 
-// Pauses execution until the passed number of milliseconds as expired
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-  //return new Promise(resolve => setTimeout(() => {if (func) func(); return resolve();}, ms));
 }
 
-// Suspends execution until the predicate condition is met, checking every ms milliseconds
 function sleepUntil(predicate, ms) {
   return new Promise((resolve) => {
     let timer = setInterval(function () {
@@ -3090,7 +2889,6 @@ function sleepUntil(predicate, ms) {
   });
 }
 
-// Remove circular references to create JSON.
 function removeCircularReferences(obj) {
   const seen = new WeakSet();
   return JSON.parse(
@@ -3161,7 +2959,7 @@ function createCardElement(card) {
   } else if (card.row === "agile")
     abi.style.backgroundImage = iconURL("card_ability_" + "agile");
 
-  elem.appendChild(document.createElement("div")); // animation overlay
+  elem.appendChild(document.createElement("div")); 
   return elem;
 }
 
@@ -3212,7 +3010,6 @@ function tocar(arquivo, pararMusica) {
   }
 }
 
-/*----------------------------------------------------*/
 
 function onYouTubeIframeAPIReady() {
   ui.initYouTube();
@@ -3255,7 +3052,6 @@ function inicio() {
   for (var i = 0; i < classe.length; i++) classe[i].style.display = "none";
   iniciou = true;
   tocar("menu_opening", false);
-  // openFullscreen();
   iniciarMusica();
 }
 

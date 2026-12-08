@@ -130,7 +130,6 @@ var ability_dict = {
 				return;
 			let wrapper = {card : null};
 			if (card.holder.controller instanceof ControllerOponent) {
-				// Wait for the oponent to choose which card to revive
 				wrapper.card = await new Promise((resolve) => {
 					const handleMessage = async (event) => {
 						const data = JSON.parse(event.data);
@@ -148,7 +147,6 @@ var ability_dict = {
 				wrapper.card = grave.findCardsRandom(c => c.isUnit())[0];
 				setTimeout(() => {
         	socket.send(JSON.stringify({ type: "medicDraw", card: wrapper.card.filename }));
-					// too long? needed to make sure the opponent's websocket waits for this event to avoid breaking
       	}, 3000);
 			} else {
 				await ui.queueCarousel(card.holder.grave, 1, (c, i) => wrapper.card=c.cards[i], c => c.isUnit(), true);
@@ -239,7 +237,6 @@ var ability_dict = {
 	emhyr_emperor: {
 		description: "Look at 3 random cards from your opponent's hand.",
 		activated: async card => {
-			// Wait for the oponent to close the carousel
 			if (card.holder.controller instanceof ControllerOponent) {
 				await new Promise((resolve) => {
 					const handleMessage = async (event) => {
@@ -359,7 +356,6 @@ var ability_dict = {
 			let hand = board.getRow(card, "hand", card.holder);
 			let deck = board.getRow(card, "deck", card.holder);
 			if (card.holder.controller instanceof ControllerOponent) {
-				// Wait for the opponent to choose which cards to discard and which to get
 				await new Promise((resolve) => {
 					let flag = 0;
 					const handleMessage = async (event) => {
@@ -413,8 +409,6 @@ var ability_dict = {
 		description: "Pick any weather card from your deck and play it instantly.",
 		activated: async card => {
 			let deck = board.getRow(card, "deck", card.holder);
-
-			// Wait for the opponent to choose which weather card to play
 			if (card.holder.controller instanceof ControllerOponent) {
 				const card = await new Promise((resolve) => {
 					const handleMessage = async (event) => {

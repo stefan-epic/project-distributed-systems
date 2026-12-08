@@ -1,7 +1,5 @@
 const websocketAddress = `ws://${CLIENT_CONFIG}`;
 
-// GameSocket (transport.js) replaces the WebSocket: it reconnects by itself, keeps the
-// handlers of gwent.js across reconnects, and resumes the session after a reconnect.
 let socket = new GameSocket(websocketAddress);
 const noServerWarningElement = document.getElementById("no-server");
 
@@ -49,7 +47,6 @@ function attachSocketListeners() {
   };
 }
 
-// Initial socket listeners
 attachSocketListeners();
 
 var createdSessionId = null;
@@ -73,11 +70,8 @@ function joinGame() {
   btnCancelElem.classList.remove("hidden");
   btnConfirmJoin.classList.remove("hidden");
   inputGroup.classList.remove("hidden");
-
 }
 
-// Registered once. Registering it inside joinGame() added another listener on every
-// click on "Join", so that one confirmation sent several joinSession messages.
 btnConfirmJoin.addEventListener("click", async () => {
   const sessionCode = inputField.value.trim().toUpperCase();
 
@@ -150,7 +144,6 @@ function copySessionId() {
       const tooltip = document.getElementById("tooltip");
       tooltip.classList.add("show");
 
-      // Hide tooltip after 2 seconds
       setTimeout(() => {
         tooltip.classList.remove("show");
       }, 1500);

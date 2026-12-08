@@ -1,7 +1,4 @@
-// End-to-end check against the Docker Compose stack.
 //   docker compose up --build -d && node scripts/smoke.ts
-// Plays a session, restarts the gateway container and kills the store container, and checks
-// after each step that every acknowledged move is still delivered.
 import { execSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { Player, pair, sleep } from "../gateway/test/helpers.ts";
@@ -25,7 +22,6 @@ async function resumeWithRetry(p: Player) {
       const r = await p.resume(URL);
       if (r.type === "resumed") return r;
     } catch {
-      /* gateway not up yet */
     }
     await sleep(250);
   }
@@ -65,7 +61,6 @@ await b.waitFor((m) => m.type === "move" && m.msg.n === 13);
 compose("kill store");
 compose("start store");
 await waitHealthy("store");
-// Read the log directly from the store (not from the gateway's cache): it must come from the WAL.
 const res = await fetch(`${STORE}/log/${encodeURIComponent(`log:${a.code}`)}`);
 const { entries } = (await res.json()) as { entries: { type: string; payload: { n: number } }[] };
 assert.deepEqual(

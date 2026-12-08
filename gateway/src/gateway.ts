@@ -17,7 +17,6 @@ import { SessionState, sessionKey, logKey, isFor, PLAYERS_MARKER } from "./sessi
 interface Client extends WebSocket {
   playerId?: string;
   sessionCode?: string;
-  /** set when a newer connection of the same player replaced this socket */
   replaced?: boolean;
 }
 
@@ -26,7 +25,6 @@ export interface GatewayOptions {
   port?: number;
   host?: string;
   gatewayId?: string;
-  /** how long a session waits for a disconnected player before it is deleted */
   reconnectWaitMs?: number;
   log?: (msg: string) => void;
 }
@@ -40,13 +38,11 @@ export class Gateway {
   readonly id: string;
   private reconnectWaitMs: number;
   private log: (msg: string) => void;
-  /** online players: playerId -> current socket */
+
   private clients = new Map<string, Client>();
-  /** cache of sessions this gateway owns; can always be rebuilt from the store */
   private sessions = new Map<string, SessionState>();
   private locks = new Map<string, Promise<unknown>>();
   private timers = new Map<string, { code: string; timer: NodeJS.Timeout }>();
-  /** counters for tests and later metrics */
   stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0 };
 
   constructor(opts: GatewayOptions) {
@@ -55,8 +51,6 @@ export class Gateway {
     this.reconnectWaitMs = opts.reconnectWaitMs ?? 20_000;
     this.log = opts.log ?? ((m) => console.log(m));
   }
-
-  // ---------------------------------------------------------------- helpers
 
   private send(ws: Client | undefined, msg: GatewayMessage): void {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -67,7 +61,7 @@ export class Gateway {
     return ws && ws.sessionCode === code ? ws : undefined;
   }
 
-  /** Runs fn exclusively for one session, so that seq numbers and state changes do not interleave. */
+  // Runs fn exclusively for one session, so that seq numbers and state changes do not interleave
   private withLock<T>(code: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(code) ?? Promise.resolve();
     const run = prev.then(fn, fn);
@@ -79,11 +73,6 @@ export class Gateway {
     return run;
   }
 
-  /**
-   * Returns the session, loading it from the store if it is not cached. Loading takes over
-   * ownership: the owner epoch is raised by one with a conditional put, and the log is fenced
-   * with the new epoch, so that a gateway with an older epoch can no longer append.
-   */
   private async load(code: string): Promise<SessionState | undefined> {
     const cached = this.sessions.get(code);
     if (cached) return cached;
@@ -96,7 +85,6 @@ export class Gateway {
       try {
         const version = await this.store.put(sessionKey(code), value, { expected: stored.version, epoch });
         await this.store.fenceLog(logKey(code), epoch);
-        // read again after the fence: entries appended by the old owner in between are included
         const after = await this.store.readLog(logKey(code), entries.length ? entries[entries.length - 1]!.seq + 1 : 1);
         const st = new SessionState(code, value, version, epoch);
         for (const e of [...entries, ...after.entries]) st.applyEntry(e);
@@ -105,7 +93,7 @@ export class Gateway {
         this.log(`# Session ${code} loaded from store (epoch ${epoch}, ${st.log.length} log entries)`);
         return st;
       } catch (e) {
-        if (!(e instanceof ConflictError)) throw e; // someone else changed it in between: try again
+        if (!(e instanceof ConflictError)) throw e; 
       }
     }
     throw new Error(`could not take over session ${code}`);
@@ -116,7 +104,7 @@ export class Gateway {
     st.value = value;
   }
 
-  /** Appends entries for a session (atomically) and updates the cached state. */
+  // Appends entries for a session (atomically) and updates the cached state 
   private async append(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]): Promise<LogEntry[]> {
     const full = entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch }) as LogEntry);
     await this.store.appendLog(logKey(st.code), full);
@@ -124,7 +112,7 @@ export class Gateway {
     return full;
   }
 
-  /** Sends logged entries to every online player they are meant for. */
+  // Sends logged entries to every online player they are meant for
   private deliver(st: SessionState, entries: LogEntry[]): void {
     for (const p of st.value.players) {
       const ws = this.online(p, st.code);
@@ -139,11 +127,6 @@ export class Gateway {
     all.forEach((ws, i) => this.send(ws, { type: "sessionReady", player: i + 1 }));
   }
 
-  /**
-   * The cached state may be wrong after a failed store call (e.g. another gateway took the
-   * session over, or the store did not answer). Drop it and close the players' sockets; their
-   * clients reconnect, resume, and the session is loaded again from the store.
-   */
   private reset(code: string, reason: string): void {
     this.log(`# Session ${code}: ${reason}; dropping cached state`);
     const st = this.sessions.get(code);
@@ -173,7 +156,6 @@ export class Gateway {
     await this.store.deleteLog(logKey(code));
   }
 
-  /** Removes a player from the session they are in (leave semantics of the original server). */
   private async leave(ws: Client): Promise<void> {
     const code = ws.sessionCode;
     const pid = ws.playerId!;
@@ -189,14 +171,11 @@ export class Gateway {
     });
   }
 
-  // ---------------------------------------------------------------- message handlers
 
   private connect(ws: Client, id: unknown): void {
     const pid = validId(id) ? id : randomCode(6);
     const old = this.clients.get(pid);
     if (old && old !== ws) {
-      // A newer connection of the same player (e.g. the old one is half-open). The old socket's
-      // close event must not mark the player as disconnected.
       old.replaced = true;
       old.terminate();
     }
@@ -212,9 +191,8 @@ export class Gateway {
       const code = randomCode(4);
       const value: SessionValue = { code, players: [ws.playerId!], status: "waiting", owner: this.id, createdAt: Date.now() };
       try {
-        // create-only put: two gateways can never hand out the same code
         const version = await this.store.put(sessionKey(code), value, { expected: null, epoch: 1 });
-        await this.store.deleteLog(logKey(code)); // leftovers of an old session with this code
+        await this.store.deleteLog(logKey(code)); 
         const st = new SessionState(code, value, version, 1);
         this.sessions.set(code, st);
         ws.sessionCode = code;
@@ -223,7 +201,7 @@ export class Gateway {
         this.send(ws, { type: "sessionJoined", code, seq: 0 });
         return;
       } catch (e) {
-        if (!(e instanceof ConflictError)) throw e; // code taken: draw another one
+        if (!(e instanceof ConflictError)) throw e; 
       }
     }
     throw new Error("no free session code");
@@ -233,7 +211,7 @@ export class Gateway {
     const code = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
     const pid = ws.playerId!;
     if (!/^[A-Z0-9]{4}$/.test(code)) return this.send(ws, { type: "sessionInvalid" });
-    if (ws.sessionCode !== code) await this.leave(ws); // outside the lock of the new session
+    if (ws.sessionCode !== code) await this.leave(ws); 
     await this.withLock(code, async () => {
       const st = await this.load(code);
       if (!st || st.value.players.length !== 1 || st.value.players[0] === pid) {
@@ -241,7 +219,6 @@ export class Gateway {
         return this.send(ws, { type: "sessionInvalid" });
       }
       await this.save(st, { ...st.value, players: [...st.value.players, pid], status: "ready" });
-      // marker: a new pair of players, the game state (first player, redraw) starts fresh
       const [marker] = await this.append(st, [{ sender: "gateway", to: "gateway", type: PLAYERS_MARKER, payload: { players: st.value.players } }]);
       ws.sessionCode = code;
       this.log(`# Player ${pid} joined Session ${code}`);
@@ -251,7 +228,7 @@ export class Gateway {
   }
 
   private async cancelSession(ws: Client, code: unknown): Promise<void> {
-    if (typeof code !== "string" || ws.sessionCode !== code) return; // only members may cancel
+    if (typeof code !== "string" || ws.sessionCode !== code) return;
     await this.withLock(code, async () => {
       const st = await this.load(code);
       if (!st || !st.value.players.includes(ws.playerId!)) return;
@@ -297,7 +274,6 @@ export class Gateway {
       const st = await this.load(code);
       if (!st || !st.value.players.includes(pid)) return this.send(ws, { type: "sessionDeleted" });
 
-      // sent again after a reconnect: it is already in the log
       const known = st.seqOf(pid, cid as number);
       if (known !== undefined) {
         this.stats.duplicates++;
@@ -306,19 +282,16 @@ export class Gateway {
 
       const entries: Omit<LogEntry, "seq" | "epoch">[] = [];
       if (m.type === "gameStart") {
-        // The first player is drawn once per game and is the same for both clients.
         entries.push({ sender: pid, to: "gateway", cid: cid as number, type: m.type, payload: m });
         const first = st.firstPlayer ?? st.value.players[randomInt(st.value.players.length)]!;
         entries.push({ sender: "gateway", to: pid, type: "coinToss", payload: { type: "coinToss", player: first } });
       } else if (m.type === "finished_redraw") {
-        // counted per player, the round starts when both players are done
         entries.push({ sender: pid, to: "gateway", cid: cid as number, type: m.type, payload: m });
         const done = new Set(st.redrawDone).add(pid);
         if (st.value.players.every((p) => done.has(p)) && st.value.players.length === 2) {
           entries.push({ sender: "gateway", to: "*", type: "start", payload: { type: "start" } });
         }
       } else {
-        // every other game message is relayed to the opponent
         entries.push({ sender: pid, to: st.opponentOf(pid) ?? "gateway", cid: cid as number, type: m.type, payload: m });
       }
 
@@ -346,7 +319,6 @@ export class Gateway {
       this.send(ows, { type: "opponentDisconnected", playerId: pid });
       this.send(ows, { type: "sessionUnready" });
     }
-    // wait for a reconnect, then delete the session (behaviour of the original server)
     const timer = setTimeout(() => {
       this.timers.delete(pid);
       void this.withLock(code, async () => {
@@ -359,7 +331,6 @@ export class Gateway {
     this.timers.set(pid, { code, timer });
   }
 
-  // ---------------------------------------------------------------- socket entry point
 
   handle(ws: Client): void {
     ws.on("message", (raw) => {
@@ -401,8 +372,6 @@ export class Gateway {
         const code = ws.sessionCode;
         if (code) this.reset(code, e instanceof ConflictError ? `ownership lost (${e.message})` : `store error (${e.message})`);
         else if (data.type === "resume") {
-          // the session could not be loaded (store not reachable): close the connection, so that
-          // the client reconnects after a pause and tries to resume again
           this.log(`# Player ${ws.playerId}: resume failed (${(e as Error).message}), closing the connection`);
           ws.close(1013, "store not available, try again");
         } else this.send(ws, { type: "error", reason: "store not available" });
@@ -421,7 +390,6 @@ export interface RunningGateway {
   close(): Promise<void>;
 }
 
-/** Starts a gateway: WebSocket on /, plain HTTP GET /health for health checks. */
 export async function startGateway(opts: GatewayOptions): Promise<RunningGateway> {
   const gateway = new Gateway(opts);
   const server = createServer((req, res) => {
