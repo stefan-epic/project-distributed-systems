@@ -1,7 +1,4 @@
-// End-to-end check against the Docker Compose stack (MS3: three store nodes, two gateways).
 //   docker compose --profile scale down -v && docker compose up --build -d && node scripts/smoke.ts
-// Plays a session and, step by step, kills a store node, kills the owning gateway and lets a
-// new store node join. After each step every acknowledged move must still be in the log.
 import { execSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { Player, pair, sleep } from "../gateway/test/helpers.ts";
@@ -29,7 +26,6 @@ async function until(what: string, cond: () => Promise<boolean>, ms = 15000) {
   }
 }
 
-/** Resume on any gateway; follows redirects. */
 async function resumeAnywhere(p: Player, prefer: string): Promise<string> {
   let url = prefer;
   for (let i = 0; i < 60; i++) {
@@ -64,7 +60,6 @@ const sendAcked = async (count: number) => {
     await a.waitFor((m) => m.type === "ack" && m.cid === cid, 10000);
   }
 };
-/** reads the log through store node i with the given read quorum and checks all moves 1..n */
 const checkLog = async (i: number, r: number) => {
   const { entries } = await json(`${STORE(i)}/log/${encodeURIComponent(logKey)}?r=${r}`);
   const plays = entries.filter((e: any) => e.type === "play").map((e: any) => e.payload.n);
@@ -75,7 +70,6 @@ await sendAcked(5);
 await b.waitFor((m) => m.type === "move" && m.msg.n === 5);
 step("5 moves acknowledged and relayed");
 
-// ---- store node failure
 const status = await json(`${STORE(1)}/admin/status`);
 const replicas = (await json(`${STORE(1)}/admin/status`)).members.map((m: any) => m.id);
 assert.deepEqual(replicas.sort(), ["store1", "store2", "store3"], JSON.stringify(status));
@@ -93,7 +87,6 @@ await until("store2 up to date", async () => {
 await checkLog(2, 3);
 step("store2 restarted from its WAL and caught up (hinted hand-off / read repair); R=3 read complete");
 
-// ---- gateway failure
 compose("kill gateway1");
 const urlA = await resumeAnywhere(a, GW[1]!);
 const urlB = await resumeAnywhere(b, GW[1]!);
@@ -104,7 +97,6 @@ await b.waitFor((m) => m.type === "move" && m.msg.n === 13);
 await checkLog(3, 2);
 step("gateway1 killed; both players resumed on gateway2, game continues, nothing lost");
 
-// ---- a node joins while the game goes on
 compose("--profile scale up -d store4");
 await waitHealthy("store4");
 let joining = true;

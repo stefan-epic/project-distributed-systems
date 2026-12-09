@@ -13,11 +13,9 @@ export class SessionState {
   readonly code: string;
   value: SessionValue;
   version: Version;
-  /** owner epoch of this gateway; written into every log entry */
   epoch: number;
   log: LogEntry[] = [];
   nextSeq = 1;
-  /** sender -> cid -> seq, to detect messages a client sends again after a reconnect */
   seen = new Map<string, Map<number, number>>();
   firstPlayer: string | undefined;
   redrawDone = new Set<string>();
@@ -29,7 +27,6 @@ export class SessionState {
     this.epoch = epoch;
   }
 
-  /** Applies a stored log entry to the derived state. Used for live entries and for rebuilding. */
   applyEntry(e: LogEntry): void {
     this.log.push(e);
     this.nextSeq = Math.max(this.nextSeq, e.seq + 1);
@@ -58,7 +55,6 @@ export class SessionState {
     return this.value.players.find((p) => p !== playerId);
   }
 
-  /** Entries after lastSeq that are meant for this player. */
   entriesFor(playerId: string, lastSeq: number): LogEntry[] {
     return this.log.filter((e) => e.seq > lastSeq && isFor(e, playerId));
   }
