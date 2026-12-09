@@ -1,6 +1,6 @@
 const websocketAddress = `ws://${CLIENT_CONFIG}`;
 
-let socket = new WebSocket(websocketAddress);
+let socket = new GameSocket(websocketAddress);
 const noServerWarningElement = document.getElementById("no-server");
 
 const btnCreateElem = document.getElementById("create-game");
@@ -31,61 +31,22 @@ sessionIdDiv.classList.add("hidden");
 
 inputGroup.classList.add("hidden");
 
-// Reconnection variables
-let reconnectAttempts = 0;
-const maxReconnectAttempts = 5;
-const reconnectDelay = 3000; // 3 seconds
-let reconnectTimeout = null;
-
-function reconnectWebSocket() {
-  if (reconnectAttempts >= maxReconnectAttempts) {
-    console.error("Max reconnection attempts reached");
-    noServerWarningElement.classList.remove("hidden");
-    return;
-  }
-
-  reconnectAttempts++;
-  console.log(
-    `Attempting to reconnect... (${reconnectAttempts}/${maxReconnectAttempts})`,
-  );
-
-  reconnectTimeout = setTimeout(() => {
-    socket = new WebSocket(websocketAddress);
-    attachSocketListeners();
-  }, reconnectDelay);
-}
-
 function attachSocketListeners() {
   socket.onopen = () => {
-    socket.send(
-      JSON.stringify({
-        type: "connect",
-        id: playerId,
-      }),
-    );
     console.log("Connected to the server");
-    reconnectAttempts = 0;
     noServerWarningElement.classList.add("hidden");
     btnCreateElem.classList.remove("disabled");
     btnJoinElem.classList.remove("disabled");
   };
 
   socket.onclose = () => {
-    console.log("Disconnected from the server");
+    console.log("Disconnected from the server, reconnecting");
     noServerWarningElement.classList.remove("hidden");
     btnCreateElem.classList.add("disabled");
     btnJoinElem.classList.add("disabled");
-
-    // Attempt to reconnect
-    reconnectWebSocket();
-  };
-
-  socket.onerror = (error) => {
-    console.error("WebSocket error:", error);
   };
 }
 
-// Initial socket listeners
 attachSocketListeners();
 
 var createdSessionId = null;
@@ -109,26 +70,26 @@ function joinGame() {
   btnCancelElem.classList.remove("hidden");
   btnConfirmJoin.classList.remove("hidden");
   inputGroup.classList.remove("hidden");
-
-  btnConfirmJoin.addEventListener("click", async () => {
-    const sessionCode = inputField.value.trim();
-
-    if (sessionCode.length) {
-      socket.send(JSON.stringify({ type: "joinSession", code: sessionCode }));
-      const joined = await findSession();
-
-      if (joined) {
-        btnReadyElem.classList.remove("hidden");
-        inputGroup.classList.add("hidden");
-        btnConfirmJoin.classList.add("hidden");
-        joinedSessionId = sessionCode;
-      } else {
-        alert("Invalid session");
-        joinedSessionId = null;
-      }
-    }
-  });
 }
+
+btnConfirmJoin.addEventListener("click", async () => {
+  const sessionCode = inputField.value.trim().toUpperCase();
+
+  if (sessionCode.length) {
+    socket.send(JSON.stringify({ type: "joinSession", code: sessionCode }));
+    const joined = await findSession();
+
+    if (joined) {
+      btnReadyElem.classList.remove("hidden");
+      inputGroup.classList.add("hidden");
+      btnConfirmJoin.classList.add("hidden");
+      joinedSessionId = sessionCode;
+    } else {
+      alert("Invalid session");
+      joinedSessionId = null;
+    }
+  }
+});
 
 async function findSession() {
   return new Promise((resolve) => {
@@ -183,7 +144,6 @@ function copySessionId() {
       const tooltip = document.getElementById("tooltip");
       tooltip.classList.add("show");
 
-      // Hide tooltip after 2 seconds
       setTimeout(() => {
         tooltip.classList.remove("show");
       }, 1500);
@@ -201,6 +161,5 @@ socket.addEventListener("message", (event) => {
     sessionIdDiv.classList.remove("hidden");
 
     sessionIdDiv.children[0].innerText = `Session: ${createdSessionId}`;
-    socket.removeEventListener("message", () => {});
   }
 });

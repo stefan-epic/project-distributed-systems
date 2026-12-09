@@ -1,14 +1,10 @@
 {
-  "name": "gwent-session-store",
-  "version": "0.1.0",
+  "name": "@nlam/store",
+  "version": "0.2.0",
   "private": true,
-  "description": "Partitioned and replicated key-value store for gwent-multiplayer sessions",
+  "description": "Key-value store node for gwent-multiplayer sessions (single node in MS2)",
   "type": "module",
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit"
-  },
-  "devDependencies": {
-    "typescript": "^5.6.0"
+    "start": "node src/main.ts"
   }
 }
