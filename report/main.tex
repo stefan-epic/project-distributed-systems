@@ -304,7 +304,7 @@ Store, gateway and client share the message and data types. The current state (M
 
 \textbf{Testbed.} All containers run with Docker Compose on one machine (Intel Core i5-13600K, 14 cores, 32\,GB RAM, Windows~11, Docker Desktop~29.4 with WSL\,2). Network delay between nodes will be added with \texttt{tc netem}.
 
-\textbf{First measurements (MS2).} One store node with \texttt{fsync} on every flush and one gateway. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged, without think time. Commit latency is the time from sending a move until its acknowledgement, that is, until it is stored in the log. Table~\ref{tab:ms2} shows the median of three runs. The time until the opponent receives the move was at most 0.2\,ms longer than the commit latency. These values are the reference for the replicated variants in MS3 and MS4.
+\textbf{Baseline measurement (MS2).} One store node with \texttt{fsync} on every flush and one gateway. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged, without think time. Commit latency is the time from sending a move until its acknowledgement, that is, until it is stored in the log. Table~\ref{tab:ms2} shows the median of three runs. The time until the opponent receives the move was at most 0.2\,ms longer than the commit latency. These values are the reference for the comparison of the replicated variants in MS4.
 
 \begin{table}[htbp]
 \caption{Commit latency with one store node (median of 3 runs)}
@@ -321,31 +321,7 @@ Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
 \end{tabular}
 \end{table}
 
-\textbf{Measurements with replication (MS3).} Three store nodes ($N=3$, $R=2$) and two gateways; the sessions alternate between the gateways, everything else is as in MS2. Table~\ref{tab:ms3} shows the median of three runs for $W=1,2,3$. Compared with one store node, the latency of a single session grows from 2.5 to 3.5\,ms at $W=2$, and the throughput with 50 sessions falls from 3798 to 2801 moves/s, because every request is forwarded to the coordinator and written on three nodes. $W$ changes the latency by less than 1\,ms: all nodes run on one machine without network delay between them. Delays between the nodes follow in MS4.
-In a separate run, a fourth node joined a cluster with 1200 keys; 895 keys (0.4\,MB) were copied in 1.6\,s. Afterwards every node held about three quarters of the keys, as expected for three replicas on four nodes, and all keys could be read with $R=3$.
-
-\begin{table}[htbp]
-\caption{Commit latency with three store nodes, $R=2$ (median of 3 runs)}
-\label{tab:ms3}
-\centering
-\begin{tabular}{rrrrrr}
-\hline
-$W$ & Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
-\hline
-1 & 1  & 3.4  & 4.8  & 6.0  & 194 \\
-1 & 10 & 5.9  & 9.5  & 12.2 & 1211 \\
-1 & 50 & 13.4 & 24.4 & 32.3 & 2691 \\
-\hline
-2 & 1  & 3.5  & 5.2  & 6.0  & 183 \\
-2 & 10 & 6.0  & 9.8  & 11.9 & 1177 \\
-2 & 50 & 14.5 & 23.0 & 27.0 & 2801 \\
-\hline
-3 & 1  & 3.8  & 5.9  & 7.4  & 175 \\
-3 & 10 & 6.7  & 10.6 & 14.7 & 1086 \\
-3 & 50 & 14.1 & 24.2 & 30.9 & 2769 \\
-\hline
-\end{tabular}
-\end{table}
+\textbf{Node join (MS3).} A fourth node joined a cluster with 1200 keys; 895 keys (0.4\,MB) were copied in 1.6\,s. Afterwards every node held about three quarters of the keys, as expected for three replicas on four nodes, and all keys could be read with $R=3$.
 
 \section{Evaluation Results}
 % WRITING & DRAFTING GUIDELINES (Target: ~1.5 to 2 pages):
