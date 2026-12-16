@@ -10,8 +10,10 @@
 //  - drops messages it has already seen (by seq), so every game message reaches the
 //    game code exactly once and in log order,
 //  - knows several gateways: follows redirect(url) to the gateway responsible for a
-//    session and tries the next gateway when one cannot be reached.
-// Limitation: the outbox and the game state live in the page. Reloading the page ends the
+//    session and tries the next gateway when one cannot be reached,
+//  - Variant B: keeps own and received moves marked with buffer until dack(seq) says that two
+//    replicas have them, and sends this buffer when a gateway asks for it (sync).
+// Limitation: the outbox, the buffer and the game state live in the page. Reloading the page ends the
 // session for this player (the moves already acknowledged stay in the store).
 (function (global) {
   "use strict";
@@ -38,6 +40,9 @@
       this.lastSeq = 0;
       this.cid = 0;
       this.outbox = [];
+      this.buffer = [];
+      this.dseq = 0;
+      this.peerCid = new Map();
       this.canSendMoves = false;
       this.attempts = 0;
       this.stopped = false;
@@ -107,10 +112,17 @@
       for (const { cid, msg } of this.outbox) this._raw({ type: "move", cid, msg });
     }
 
+    _keep(seq, cid, from, msg) {
+      if (seq > this.dseq && !this.buffer.some((e) => e.seq === seq)) this.buffer.push({ seq, cid, from, msg });
+    }
+
     _resetSession(code, seq) {
       this.code = code;
       this.lastSeq = seq;
       this.outbox = [];
+      this.buffer = [];
+      this.dseq = 0;
+      this.peerCid.clear();
     }
 
     _receive(m) {
@@ -140,12 +152,29 @@
           this._resetSession(null, 0);
           this.canSendMoves = true;
           return this._deliver(m);
-        case "ack":
+        case "ack": {
+          const entry = this.outbox.find((e) => e.cid === m.cid);
+          if (entry && m.buffer) this._keep(m.seq, m.cid, this.playerId, entry.msg);
           this.outbox = this.outbox.filter((e) => e.cid !== m.cid);
+          return;
+        }
+        case "dack":
+          this.dseq = Math.max(this.dseq, m.seq);
+          this.buffer = this.buffer.filter((e) => e.seq > this.dseq);
+          return;
+        case "sync":
+          if (m.code !== this.code) return;
+          this.canSendMoves = false;
+          this._raw({ type: "synced", code: this.code, lastSeq: this.lastSeq, dseq: this.dseq, entries: this.buffer });
           return;
         case "move":
           if (m.seq <= this.lastSeq) return;
           this.lastSeq = m.seq;
+          if (m.cid !== undefined) {
+            if (m.cid <= (this.peerCid.get(m.from) || 0)) return;
+            this.peerCid.set(m.from, m.cid);
+            if (m.buffer) this._keep(m.seq, m.cid, m.from, m.msg);
+          }
           return this._deliver(m.msg);
         case "resumed":
           this.canSendMoves = true;

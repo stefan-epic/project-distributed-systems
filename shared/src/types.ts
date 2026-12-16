@@ -38,6 +38,7 @@ export interface LogEntry {
   type: string;
   payload: unknown;
   epoch: number;
+  at?: number;
 }
 
 export interface LogRead {
@@ -59,13 +60,8 @@ export interface KvApi {
   put<T>(key: string, value: T, opts?: { expected?: Version | null; epoch?: number; w?: number }): Promise<Version>;
   delete(key: string, w?: number): Promise<void>;
   appendLog(key: string, entries: LogEntry[], w?: number): Promise<void>;
+  appendLogStaged(key: string, entries: LogEntry[], w: number, d: number): Promise<{ durable: Promise<void> }>;
   readLog(key: string, fromSeq?: number, r?: number): Promise<LogRead>;
   fenceLog(key: string, epoch: number): Promise<number>;
   deleteLog(key: string, w?: number): Promise<void>;
-}
-
-export interface ReplicationStrategy {
-  readonly name: "single-node" | "strict-quorum" | "client-assisted";
-  ackQuorum(n: number): number;
-  durableQuorum(n: number): number;
 }

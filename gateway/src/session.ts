@@ -9,6 +9,22 @@ export const logKey = (logId: string) => `log:${logId}`;
 /** Log entry type that marks a new pair of players (a new game starts after it). */
 export const PLAYERS_MARKER = "players";
 
+export interface BufferedMove {
+  seq: number;
+  cid: number;
+  from: string;
+  msg: { type: string; [k: string]: unknown };
+}
+
+// Running recovery after a takeover (Variant B): the gateway waits for the buffers of both players
+export interface SyncState {
+  waiting: Set<string>;
+  dseq: number;
+  lastSeq: Map<string, number>;
+  entries: BufferedMove[];
+  timer: NodeJS.Timeout;
+}
+
 export class SessionState {
   readonly code: string;
   value: SessionValue;
@@ -19,6 +35,11 @@ export class SessionState {
   seen = new Map<string, Map<number, number>>();
   firstPlayer: string | undefined;
   redrawDone = new Set<string>();
+  undurable = new Set<number>();
+  retry: LogEntry[] = [];
+  retrying = false;
+  sentDurable = 0;
+  sync: SyncState | undefined;
 
   constructor(code: string, value: SessionValue, version: Version, epoch: number) {
     this.code = code;
@@ -45,6 +66,22 @@ export class SessionState {
     } else if (e.sender === "gateway" && e.type === "start") {
       this.redrawDone.clear();
     }
+  }
+
+  // Replaces the log, e.g. after missing entries were restored from the clients
+  rebuild(entries: LogEntry[]): void {
+    this.log = [];
+    this.nextSeq = 1;
+    this.seen.clear();
+    this.firstPlayer = undefined;
+    this.redrawDone.clear();
+    for (const e of [...entries].sort((a, b) => a.seq - b.seq)) this.applyEntry(e);
+  }
+
+  // Every entry up to this seq is stored on at least two replicas
+  durableSeq(): number {
+    const [first] = this.undurable;
+    return first === undefined ? this.head() : first - 1;
   }
 
   seqOf(sender: string, cid: number): number | undefined {

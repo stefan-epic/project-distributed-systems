@@ -14,6 +14,19 @@ export class StoreUnavailable extends Error {
   }
 }
 
+async function* jsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<any, void> {
+  const decoder = new TextDecoder();
+  let buf = "";
+  for await (const chunk of body) {
+    buf += decoder.decode(chunk, { stream: true });
+    for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+      const text = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      yield JSON.parse(text);
+    }
+  }
+}
+
 export interface StoreClientOptions {
   timeoutMs?: number;
   retries?: number;
@@ -104,6 +117,44 @@ export class HttpKv implements KvApi {
 
   async appendLog(key: string, entries: LogEntry[], w = this.w): Promise<void> {
     await this.call("POST", `/log/${HttpKv.k(key)}?w=${w}`, { entries }, true);
+  }
+
+  // Resolves after w replicas; `durable` resolves after d replicas and rejects if that fails or the answer breaks off
+  async appendLogStaged(key: string, entries: LogEntry[], w: number, d: number): Promise<{ durable: Promise<void> }> {
+    let lastError: unknown;
+    for (let i = 0; i <= this.retries; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 50 * 2 ** i));
+      const base = this.bases[this.current % this.bases.length]!;
+      try {
+        const res = await fetch(await resolveUrl(`${base}/log/${HttpKv.k(key)}?w=${w}&d=${d}`), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ entries }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (res.status === 409) {
+          const json = (await res.json().catch(() => ({}))) as any;
+          throw new ConflictError(json.error ?? "conflict", json.current);
+        }
+        if (res.status >= 400 || !res.body) throw new StoreUnavailable(`store answered ${res.status}`);
+        const lines = jsonLines(res.body);
+        const first = await lines.next();
+        if (first.done) throw new StoreUnavailable("store closed the answer early");
+        const durable = (async () => {
+          const second = await lines.next();
+          if (second.done) throw new StoreUnavailable("store closed the answer before the second stage");
+          if (second.value.conflict) throw new ConflictError(second.value.error ?? "conflict");
+          if (!second.value.durable) throw new StoreUnavailable(second.value.error ?? "not durable");
+        })();
+        durable.catch(() => {});
+        return { durable };
+      } catch (e) {
+        if (e instanceof ConflictError) throw e;
+        lastError = e;
+        this.current++;
+      }
+    }
+    throw lastError instanceof StoreUnavailable ? lastError : new StoreUnavailable(`store not reachable: ${String(lastError)}`);
   }
 
   async readLog(key: string, fromSeq = 1, r = this.r): Promise<LogRead> {

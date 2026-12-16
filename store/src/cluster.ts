@@ -6,6 +6,8 @@
 // the first reachable node of its preference list. The coordinator serialises conditional
 // puts per key (one thread, a lock per key) and replicates to the N replicas; it answers after
 // W replicas acknowledged (reads: R replicas answered).
+// Staged appends (Variant B): the coordinator answers after W replicas and reports separately
+// when D replicas have the entries.
 // Read repair: after a read the coordinator sends the newest state to replicas that are behind.
 // Hinted hand-off: if a replica is down, the write goes to the next node of the ring with a
 // hint; that node hands the data over when the replica is back (sloppy quorum, as in Dynamo).
@@ -16,6 +18,7 @@ import { Membership, FailureDetector, type Member, type MembershipView } from ".
 import { compareVersion, nextVersion } from "./engine.ts";
 import type { WalSync } from "./wal.ts";
 import { resolveUrl } from "../../shared/src/resolve.ts";
+import { Histogram, renderMetrics, type Sample } from "../../shared/src/metrics.ts";
 import type { LogEntry, LogRead, Stored, Version } from "../../shared/src/types.ts";
 
 export class Unavailable extends Error {
@@ -67,7 +70,9 @@ export class Cluster {
   private stopped = false;
   /** fault injection for tests: delay or drop incoming internal requests */
   fault = { delayMs: 0, dropRate: 0 };
-  stats = { forwarded: 0, hintsWritten: 0, hintsDelivered: 0, readRepairs: 0, movedKeys: 0, movedBytes: 0, dropped: 0 };
+  stats = { requests: 0, unavailable: 0, undurable: 0, forwarded: 0, hintsWritten: 0, hintsDelivered: 0, readRepairs: 0, movedKeys: 0, movedBytes: 0, dropped: 0 };
+
+  readonly requestMs = new Histogram("nlam_store_request_ms", "Duration of coordinated requests in ms");
 
   constructor(opts: ClusterOptions) {
     this.id = opts.id;
@@ -204,6 +209,22 @@ export class Cluster {
     return { status: res.status, body: await res.json().catch(() => ({})) };
   }
 
+  // Like forward, but returns the response as it is, so that a staged answer can be passed on line by line
+  async forwardStream(id: string, method: string, pathAndQuery: string, body: unknown): Promise<Response> {
+    this.stats.forwarded++;
+    try {
+      return await fetch(await resolveUrl(this.urlOf(id) + pathAndQuery), {
+        method,
+        headers: { "content-type": "application/json", "x-nlam-fwd": this.id },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.rpcTimeoutMs * 6),
+      });
+    } catch (e) {
+      this.detector.suspect(id);
+      throw new NodeDown(String(e));
+    }
+  }
+
   // ------------------------------------------------------------------ replica operations
   // Local calls go straight to the store; remote ones to /internal/* of the other node.
 
@@ -270,8 +291,17 @@ export class Cluster {
    * A replica that missed the write and could not be replaced (no spare node left) gets a hint
    * on this node, if this node holds a copy: the hand-off loop sends it the key once it is back.
    */
-  private replicate<T>(key: string, w: number, send: (t: Target) => Promise<T>, sendExtra: (id: string) => Promise<unknown>): Promise<T[]> {
+  private replicate<T>(
+    key: string,
+    w: number,
+    send: (t: Target) => Promise<T>,
+    sendExtra: (id: string) => Promise<unknown>,
+    stage?: { d: number; resolve: () => void; reject: (e: Error) => void },
+  ): Promise<T[]> {
     return new Promise((resolve, reject) => {
+      const need = Math.max(w, stage?.d ?? w);
+      let acks = 0;
+      let failed = false;
       const { counted, spares, extras, uncovered } = this.plan(key);
       const missed = [...uncovered];
       const holdsCopy = counted.some((t) => t.id === this.id);
@@ -279,6 +309,7 @@ export class Cluster {
       const settle = () => {
         if (settled || pending > 0) return;
         settled = true;
+        if (stage && acks < need) stage.reject(new Unavailable(`only ${acks} of ${need} replicas stored ${key}`));
         if (holdsCopy) for (const id of new Set(missed)) if (id !== this.id) void this.store.addHint(key, id).catch(() => {});
       };
       if (counted.length + spares.length < w) {
@@ -293,6 +324,7 @@ export class Cluster {
         send(t).then(
           (r) => {
             pending--;
+            if (++acks === need) stage?.resolve();
             if (!done) {
               results.push(r);
               if (results.length >= w) {
@@ -305,19 +337,22 @@ export class Cluster {
           (e) => {
             pending--;
             if (e instanceof StoreConflict) {
+              stage?.reject(e);
               if (!done) {
                 done = true;
+                failed = true;
                 reject(e);
               }
               settle();
               return;
             }
-            const s = done ? undefined : spares.shift();
+            const s = failed || acks >= need ? undefined : spares.shift();
             if (s) launch({ id: s, hintFor: t.hintFor ?? t.id });
             else {
               missed.push(t.hintFor ?? t.id);
               if (!done && results.length + pending < w) {
                 done = true;
+                failed = true;
                 reject(new Unavailable(`write quorum W=${w} not reached for ${key}`));
               }
             }
@@ -424,6 +459,21 @@ export class Cluster {
       (id) => this.replicaLog(id, key, { entries }),
     );
     return Math.max(0, ...results);
+  }
+
+  // Resolves after w replicas; `durable` settles once d replicas have the entries (or cannot get them)
+  async appendLogStaged(key: string, entries: LogEntry[], w: number, d: number): Promise<{ appended: number; durable: Promise<void> }> {
+    let stage!: { d: number; resolve: () => void; reject: (e: Error) => void };
+    const durable = new Promise<void>((resolve, reject) => (stage = { d: this.clamp(d, 2), resolve, reject }));
+    durable.catch(() => this.stats.undurable++);
+    const results = await this.replicate(
+      key,
+      this.clamp(w, 1),
+      (t) => this.replicaLog(t.id, key, { entries, strict: true, hint: t.hintFor }),
+      (id) => this.replicaLog(id, key, { entries }),
+      stage,
+    );
+    return { appended: Math.max(0, ...results), durable };
   }
 
   async readLog(key: string, fromSeq = 1, r?: number): Promise<LogRead> {
@@ -675,6 +725,34 @@ export class Cluster {
       stats: this.stats,
       fault: this.fault,
     };
+  }
+
+  metrics(): string {
+    const s = this.stats;
+    const c = (name: string, help: string, value: number): Sample => ({ name: `nlam_store_${name}_total`, type: "counter", help, value });
+    const g = (name: string, help: string, value: number): Sample => ({ name: `nlam_store_${name}`, type: "gauge", help, value });
+    const st = this.status();
+    return renderMetrics(
+      { node: this.id },
+      [
+        c("requests", "Requests coordinated by this node", s.requests),
+        c("unavailable", "Requests that missed their quorum", s.unavailable),
+        c("undurable", "Staged appends that did not reach the second stage", s.undurable),
+        c("forwarded", "Requests forwarded to the coordinator", s.forwarded),
+        c("hints_written", "Hints taken over for other nodes", s.hintsWritten),
+        c("hints_delivered", "Hints delivered", s.hintsDelivered),
+        c("read_repairs", "Replicas repaired after a read", s.readRepairs),
+        c("moved_keys", "Keys copied in membership changes", s.movedKeys),
+        c("moved_bytes", "Bytes copied in membership changes", s.movedBytes),
+        c("wal_flushes", "Flushes of the write-ahead log", this.store.wal.stats.flushes),
+        c("wal_records", "Records in the write-ahead log", this.store.wal.stats.records),
+        g("keys", "Keys and logs on this node", st.keys),
+        g("hints", "Hints waiting for delivery", st.hints),
+        g("members", "Members of the ring", st.members.length),
+        g("members_down", "Members this node regards as down", st.down.length),
+      ],
+      [this.requestMs],
+    );
   }
 
   /** Applied to incoming internal requests (tests and experiments). */

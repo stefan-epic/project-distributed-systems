@@ -1,11 +1,13 @@
 // HTTP/JSON interface of a store node.
 //
 // Public (used by gateways; any node accepts them and forwards to the key's coordinator):
-//   GET    /health
+//   GET    /health, /metrics
 //   GET    /kv/:key?r=                       -> 200 {value, version} | 404
 //   PUT    /kv/:key?w=  {value, expected?, epoch?} -> 200 {version} | 409 {error, current}
 //   DELETE /kv/:key?w=                       -> 200
 //   POST   /log/:key?w= {entries}            -> 200 {appended} | 409 {error, current}
+//   POST   /log/:key?w=&d= {entries}         -> 200, two JSON lines: {appended} after w replicas,
+//                                               {durable: true | false, error?} after d replicas
 //   GET    /log/:key?from=&r=                -> 200 {entries, fence}
 //   POST   /log/:key/fence?w= {epoch}        -> 200 {fence}
 //   DELETE /log/:key?w=                      -> 200
@@ -14,6 +16,7 @@
 //   /internal/log/:key, /internal/rebalance, /internal/cleanup
 // Admin: POST /admin/join {id, url}, POST /admin/leave {id}, POST /admin/fault {delayMs, dropRate},
 //   GET /admin/status
+import { Readable } from "node:stream";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Cluster, Unavailable, type ClusterOptions } from "./cluster.ts";
@@ -53,6 +56,8 @@ async function readJson(req: IncomingMessage): Promise<any> {
   }
 }
 
+const line = (o: unknown) => JSON.stringify(o) + "\n";
+
 const q = (url: URL, name: string): number | undefined => {
   const v = url.searchParams.get(name);
   return v === null ? undefined : Number(v);
@@ -74,6 +79,12 @@ export function createHandler(cluster: Cluster) {
           replayed: store.replayed,
           version: cluster.membership.view.version,
         });
+      }
+
+      if (parts[0] === "metrics" && method === "GET") {
+        res.writeHead(200, { "content-type": "text/plain; version=0.0.4" });
+        res.end(cluster.metrics());
+        return;
       }
 
       // ---------------- internal (node to node)
@@ -132,9 +143,16 @@ export function createHandler(cluster: Cluster) {
       const body = method === "GET" || method === "DELETE" ? undefined : await readJson(req);
 
       // forward to the coordinator of the key (once; a forwarded request is handled here)
+      const d = isLog && parts.length === 2 && method === "POST" ? q(url, "d") : undefined;
       const coord = cluster.coordinatorFor(key);
       if (coord !== cluster.id && !req.headers["x-nlam-fwd"]) {
         try {
+          if (d !== undefined) {
+            const r = await cluster.forwardStream(coord, method, url.pathname + url.search, body);
+            res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
+            Readable.fromWeb(r.body as any).on("error", () => res.destroy()).pipe(res);
+            return;
+          }
           const r = await cluster.forward(coord, method, url.pathname + url.search, body);
           return send(res, r.status, r.body);
         } catch {
@@ -144,6 +162,9 @@ export function createHandler(cluster: Cluster) {
 
       const r = q(url, "r");
       const w = q(url, "w");
+      const t0 = performance.now();
+      cluster.stats.requests++;
+      res.once("finish", () => cluster.requestMs.observe(performance.now() - t0, { op: `${method.toLowerCase()}_${parts.length === 3 ? "fence" : parts[0]}` }));
       if (isKv) {
         if (method === "GET") {
           const s = await cluster.get(key, r);
@@ -161,12 +182,23 @@ export function createHandler(cluster: Cluster) {
       }
       if (method === "POST") {
         if (!Array.isArray(body.entries)) throw new HttpError(400, "entries_missing");
+        if (d !== undefined) {
+          const { appended, durable } = await cluster.appendLogStaged(key, body.entries, w ?? 1, d);
+          res.writeHead(200, { "content-type": "application/x-ndjson" });
+          res.write(line({ appended }));
+          await durable.then(
+            () => res.end(line({ durable: true })),
+            (e) => res.end(line({ durable: false, error: e instanceof StoreConflict ? e.reason : "unavailable", conflict: e instanceof StoreConflict })),
+          );
+          return;
+        }
         return send(res, 200, { appended: await cluster.appendLog(key, body.entries, w) });
       }
       send(res, 404, { error: "no_route" });
     } catch (e) {
       if (e instanceof StoreConflict) return send(res, 409, { error: e.reason, current: e.current });
       if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+      if (e instanceof Unavailable) cluster.stats.unavailable++;
       if (e instanceof Unavailable) return send(res, 503, { error: "unavailable", detail: e.message });
       console.error(e);
       send(res, 500, { error: "internal" });

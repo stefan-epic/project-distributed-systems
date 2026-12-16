@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { HttpKv } from "../../gateway/src/storeClient.ts";
 import { Ring } from "../src/ring.ts";
 import { startCluster, startNode, specs, seedsOf, call, until, sleep, k } from "./clusterHelpers.ts";
 import type { StoreNode } from "../src/http.ts";
@@ -236,4 +237,23 @@ test("join of a node that does not answer (or answers under another id) is refus
   assert.equal(nodes[0]!.cluster.membership.view.version, before);
   assert.equal(nodes[0]!.cluster.membership.view.members.length, 3);
   await closeAll(nodes);
+});
+
+test("staged append: answer after one replica, durable after the second; not durable if no second one answers", async () => {
+  const { nodes } = await startCluster(3, "st");
+  const kv = new HttpKv(nodes.map((n) => n.url));
+  const coord = nodes.find((n) => n.id === nodes[0]!.cluster.coordinatorFor("log:x"))!;
+  const others = nodes.filter((n) => n !== coord);
+  const entry = (seq: number) => ({ seq, sender: "a", to: "b", type: "play", payload: { seq }, epoch: 1 });
+  for (const n of others) n.cluster.fault = { delayMs: 150, dropRate: 0 };
+  const t0 = performance.now();
+  const first = await kv.appendLogStaged("log:x", [entry(1)], 1, 2);
+  assert.ok(performance.now() - t0 < 120);
+  await first.durable;
+  assert.ok(performance.now() - t0 >= 140);
+  for (const n of others) n.cluster.fault = { delayMs: 0, dropRate: 1 };
+  const second = await kv.appendLogStaged("log:x", [entry(2)], 1, 2);
+  await assert.rejects(second.durable);
+  assert.equal(coord.store.readLog("log:x").entries.length, 2);
+  await Promise.all(nodes.map((n) => n.close()));
 });

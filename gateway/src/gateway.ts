@@ -6,14 +6,21 @@
 // A move is acknowledged to the sender only after it is in the log. Then it is relayed.
 // After a reconnect (to this or a restarted gateway) the client sends resume(code, lastSeq)
 // and gets every message after lastSeq from the log.
+// Variant B (strategy "assisted"): a move is acknowledged and relayed after one replica stored
+// it, marked with buffer = true. The second stage of the append sends dack(seq) to both players.
+// If it fails, the gateway writes the entry again until two replicas have it. A gateway that
+// takes a session over first collects the buffers of both players (sync), writes the entries
+// the store has lost back and only then lets the game continue.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomInt } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { ConflictError, type KvApi, type LogEntry, type SessionValue } from "../../shared/src/types.ts";
 import type { GameMessage, GatewayMessage } from "../../shared/src/protocol.ts";
-import { SessionState, sessionKey, logKey, isFor, PLAYERS_MARKER } from "./session.ts";
+import { SessionState, type BufferedMove, sessionKey, logKey, isFor, PLAYERS_MARKER } from "./session.ts";
 import { rendezvous } from "../../shared/src/hash.ts";
+import { strategy, type ReplicationStrategy } from "../../shared/src/replication.ts";
+import { Histogram, renderMetrics, type Sample } from "../../shared/src/metrics.ts";
 import { resolveUrl } from "../../shared/src/resolve.ts";
 
 interface Client extends WebSocket {
@@ -31,6 +38,7 @@ export interface GatewayPeer {
 
 export interface GatewayOptions {
   store: KvApi;
+  strategy?: ReplicationStrategy;
   port?: number;
   host?: string;
   gatewayId?: string;
@@ -47,6 +55,7 @@ const validId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0
 
 export class Gateway {
   readonly store: KvApi;
+  readonly strategy: ReplicationStrategy;
   readonly id: string;
   private reconnectWaitMs: number;
   private log: (msg: string) => void;
@@ -54,7 +63,9 @@ export class Gateway {
   private sessions = new Map<string, SessionState>();
   private locks = new Map<string, Promise<unknown>>();
   private timers = new Map<string, { code: string; timer: NodeJS.Timeout }>();
-  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0 };
+  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0, dacks: 0, secondStageFailed: 0, syncs: 0, restored: 0, holes: 0, resets: 0 };
+  readonly commitMs = new Histogram("nlam_gateway_commit_ms", "Time from receiving a move until its ack in ms");
+  readonly durableMs = new Histogram("nlam_gateway_durable_ms", "Time from receiving a move until two replicas have it in ms");
   readonly peers: GatewayPeer[];
   private peerFails = new Map<string, number>();
   private peerTimer: NodeJS.Timeout | undefined;
@@ -62,6 +73,7 @@ export class Gateway {
 
   constructor(opts: GatewayOptions) {
     this.store = opts.store;
+    this.strategy = opts.strategy ?? strategy("strict", 2);
     this.id = opts.gatewayId ?? "gateway-1";
     this.reconnectWaitMs = opts.reconnectWaitMs ?? 20_000;
     this.log = opts.log ?? ((m) => console.log(m));
@@ -112,8 +124,11 @@ export class Gateway {
     return Object.fromEntries(this.peers.map((p) => [p.id, this.peerUp(p.id) ? "up" : "down"]));
   }
 
-  stopPeerChecks(): void {
+  // Forgets all sessions, so that nothing is written to the store any more
+  stop(): void {
     clearTimeout(this.peerTimer);
+    for (const st of this.sessions.values()) this.endSync(st);
+    this.sessions.clear();
   }
 
   private send(ws: Client | undefined, msg: GatewayMessage): void {
@@ -155,6 +170,7 @@ export class Gateway {
         for (const e of [...entries, ...after.entries]) st.applyEntry(e);
         this.sessions.set(code, st);
         this.stats.takeovers++;
+        if (this.strategy.name === "assisted" && value.players.length === 2) this.startSync(st);
         this.log(`# Session ${code} loaded from store (epoch ${epoch}, ${st.log.length} log entries)`);
         return st;
       } catch (e) {
@@ -169,6 +185,7 @@ export class Gateway {
     if (!st) return false;
     const stored = await this.store.get<SessionValue>(sessionKey(code));
     if (stored && stored.value && stored.version.epoch === st.epoch && stored.value.owner === this.id) return false;
+    this.endSync(st);
     this.sessions.delete(code);
     this.log(`# Session ${code}: cache outdated (taken over or deleted), dropped`);
     return true;
@@ -179,19 +196,166 @@ export class Gateway {
     st.value = value;
   }
 
+  private number(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]): LogEntry[] {
+    const at = Date.now();
+    return entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch, at }) as LogEntry);
+  }
+
   // Appends entries for a session (atomically) and updates the cached state
   private async append(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]): Promise<LogEntry[]> {
-    const full = entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch }) as LogEntry);
+    const full = this.number(st, entries);
     await this.store.appendLog(st.logKey, full);
     for (const e of full) st.applyEntry(e);
     return full;
+  }
+
+  // Variant B: returns after the first replica; the second stage is followed with track()
+  private async appendStaged(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]) {
+    const full = this.number(st, entries);
+    const { durable } = await this.store.appendLogStaged(st.logKey, full, this.strategy.ackQuorum, this.strategy.durableQuorum);
+    for (const e of full) {
+      st.applyEntry(e);
+      st.undurable.add(e.seq);
+    }
+    return { full, durable };
+  }
+
+  private track(st: SessionState, entries: LogEntry[], t0: number, durable: Promise<void>): void {
+    durable.then(
+      () => {
+        this.durableMs.observe(performance.now() - t0);
+        this.markDurable(st, entries);
+      },
+      (e) => {
+        if (this.sessions.get(st.code) !== st) return;
+        if (e instanceof ConflictError) return this.reset(st.code, `ownership lost (${e.message})`);
+        this.stats.secondStageFailed++;
+        st.retry.push(...entries);
+        void this.retryUndurable(st);
+      },
+    );
+  }
+
+  private markDurable(st: SessionState, entries: LogEntry[]): void {
+    for (const e of entries) st.undurable.delete(e.seq);
+    if (this.sessions.get(st.code) !== st || st.durableSeq() <= st.sentDurable) return;
+    st.sentDurable = st.durableSeq();
+    this.stats.dacks++;
+    for (const p of st.value.players) this.send(this.online(p, st.code), { type: "dack", seq: st.sentDurable });
+  }
+
+  // Writes entries that missed the second stage again, until two replicas have them
+  private async retryUndurable(st: SessionState): Promise<void> {
+    if (st.retrying) return;
+    st.retrying = true;
+    while (st.retry.length && this.sessions.get(st.code) === st) {
+      const batch = st.retry;
+      st.retry = [];
+      try {
+        await this.store.appendLog(st.logKey, batch, this.strategy.durableQuorum);
+        this.markDurable(st, batch);
+      } catch (e) {
+        if (e instanceof ConflictError) {
+          if (this.sessions.get(st.code) === st) this.reset(st.code, `ownership lost (${e.message})`);
+          break;
+        }
+        st.retry = [...batch, ...st.retry];
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+    st.retrying = false;
+  }
+
+  private startSync(st: SessionState): void {
+    const timer = setTimeout(() => {
+      void this.withLock(st.code, async () => {
+        if (this.sessions.get(st.code) !== st || !st.sync) return;
+        this.log(`# Session ${st.code} deleted: a player did not come back after the takeover`);
+        await this.deleteSession(st.code, true);
+      }).catch((e) => this.log(`# deleting session ${st.code} failed: ${e}`));
+    }, this.reconnectWaitMs);
+    timer.unref();
+    st.sync = { waiting: new Set(st.value.players), dseq: 0, lastSeq: new Map(), entries: [], timer };
+    this.stats.syncs++;
+    for (const p of st.value.players) this.send(this.online(p, st.code), { type: "sync", code: st.code });
+  }
+
+  private endSync(st: SessionState): void {
+    clearTimeout(st.sync?.timer);
+    st.sync = undefined;
+  }
+
+  private async synced(ws: Client, data: any): Promise<void> {
+    const pid = ws.playerId!;
+    const code = ws.sessionCode;
+    if (!code || data.code !== code) return;
+    await this.withLock(code, async () => {
+      const st = this.sessions.get(code);
+      if (!st?.sync || !st.value.players.includes(pid)) return;
+      const players = st.value.players;
+      const valid = (e: any): e is BufferedMove =>
+        Number.isSafeInteger(e?.seq) && e.seq > 0 && Number.isInteger(e.cid) && players.includes(e.from) && typeof e.msg?.type === "string";
+      st.sync.lastSeq.set(pid, Number.isInteger(data.lastSeq) ? data.lastSeq : 0);
+      if (Number.isInteger(data.dseq)) st.sync.dseq = Math.max(st.sync.dseq, data.dseq);
+      if (st.sync.waiting.delete(pid) && Array.isArray(data.entries)) st.sync.entries.push(...data.entries.filter(valid));
+      if (st.sync.waiting.size === 0) await this.restore(st);
+    });
+  }
+
+  // Both buffers are here: merge them into the log, store everything that may be on one replica
+  // only with the strict quorum, then let both players continue
+  private async restore(st: SessionState): Promise<void> {
+    const { dseq, entries, lastSeq } = st.sync!;
+    const log = new Map(st.log.map((e) => [e.seq, e]));
+    const restored = new Set<string>();
+    const displaced: LogEntry[] = [];
+    for (const b of entries.sort((x, y) => x.seq - y.seq)) {
+      const id = `${b.from}|${b.cid}`;
+      if (restored.has(id) || st.seqOf(b.from, b.cid) !== undefined) continue;
+      restored.add(id);
+      const e: LogEntry = { seq: b.seq, sender: b.from, to: st.opponentOf(b.from) ?? "gateway", cid: b.cid, type: b.msg.type, payload: b.msg, epoch: st.epoch, at: Date.now() };
+      if (log.has(b.seq)) displaced.push(e);
+      else log.set(b.seq, e);
+    }
+    let head = Math.max(0, ...log.keys());
+    for (const e of displaced) log.set(++head, { ...e, seq: head });
+    const write = [...log.values()].filter((e) => e.seq > dseq).map((e) => ({ ...e, epoch: st.epoch }));
+    if (write.length) await this.store.appendLog(st.logKey, write);
+    for (const e of write) log.set(e.seq, e);
+    st.rebuild([...log.values()]);
+    st.undurable.clear();
+    st.sentDurable = st.head();
+    this.endSync(st);
+    this.stats.restored += restored.size;
+    this.stats.holes += st.head() - st.log.length;
+    this.log(`# Session ${st.code}: buffers of both players merged, ${restored.size} entries restored, ${st.head() - st.log.length} missing`);
+    for (const p of st.value.players) {
+      const ws = this.online(p, st.code);
+      if (ws) this.catchUp(st, ws, p, lastSeq.get(p) ?? 0);
+    }
+    this.notifyReady(st);
+  }
+
+  // Sends everything after `from`, then resumed
+  private catchUp(st: SessionState, ws: Client, pid: string, from: number): number {
+    const missed = st.entriesFor(pid, from);
+    for (const e of missed) this.sendEntry(ws, st, e);
+    if (this.strategy.name === "assisted") this.send(ws, { type: "dack", seq: st.durableSeq() });
+    this.send(ws, { type: "resumed", code: st.code, lastSeq: st.head() });
+    this.stats.resumes++;
+    this.log(`# Player ${pid} resumed Session ${st.code} from seq ${from} (${missed.length} missed messages)`);
+    return missed.length;
+  }
+
+  private sendEntry(ws: Client | undefined, st: SessionState, e: LogEntry): void {
+    this.send(ws, { type: "move", seq: e.seq, from: e.sender, cid: e.cid, msg: e.payload as GameMessage, buffer: st.undurable.has(e.seq) || undefined });
   }
 
   // Sends logged entries to every online player they are meant for
   private deliver(st: SessionState, entries: LogEntry[]): void {
     for (const p of st.value.players) {
       const ws = this.online(p, st.code);
-      for (const e of entries) if (isFor(e, p)) this.send(ws, { type: "move", seq: e.seq, msg: e.payload as GameMessage });
+      for (const e of entries) if (isFor(e, p)) this.sendEntry(ws, st, e);
     }
   }
 
@@ -205,6 +369,8 @@ export class Gateway {
   private reset(code: string, reason: string): void {
     this.log(`# Session ${code}: ${reason}; dropping cached state`);
     const st = this.sessions.get(code);
+    this.stats.resets++;
+    if (st) this.endSync(st);
     this.sessions.delete(code);
     for (const p of st?.value.players ?? []) {
       const ws = this.online(p, code);
@@ -217,6 +383,7 @@ export class Gateway {
 
   private async deleteSession(code: string, notify: boolean, except?: string): Promise<void> {
     const st = this.sessions.get(code);
+    if (st) this.endSync(st);
     this.sessions.delete(code);
     for (const p of st?.value.players ?? []) {
       const t = this.timers.get(p);
@@ -245,6 +412,10 @@ export class Gateway {
       const players = st.value.players.filter((p) => p !== pid);
       if (players.length === 0) return this.deleteSession(code, false);
       await this.save(st, { ...st.value, players, status: "waiting" });
+      if (st.sync) {
+        this.endSync(st);
+        for (const p of players) this.send(this.online(p, code), { type: "resumed", code, lastSeq: st.head() });
+      }
       for (const p of players) this.send(this.online(p, code), { type: "sessionUnready" });
     });
   }
@@ -340,11 +511,8 @@ export class Gateway {
         this.timers.delete(pid);
       }
       ws.sessionCode = code;
-      const missed = st.entriesFor(pid, from);
-      for (const e of missed) this.send(ws, { type: "move", seq: e.seq, msg: e.payload as GameMessage });
-      this.send(ws, { type: "resumed", code, lastSeq: st.head() });
-      this.stats.resumes++;
-      this.log(`# Player ${pid} resumed Session ${code} from seq ${from} (${missed.length} missed messages)`);
+      if (st.sync) return this.send(ws, { type: "sync", code });
+      this.catchUp(st, ws, pid, from);
       this.notifyReady(st);
     });
   }
@@ -357,14 +525,17 @@ export class Gateway {
     }
     if (!code) return this.send(ws, { type: "error", reason: "not in a session" });
     const m = msg as GameMessage;
+    const t0 = performance.now();
     await this.withLock(code, async () => {
       const st = await this.load(code);
       if (!st || !st.value.players.includes(pid)) return this.send(ws, { type: "sessionDeleted" });
+      // during a recovery the client keeps the move and sends it again after resumed
+      if (st.sync) return;
 
       const known = st.seqOf(pid, cid as number);
       if (known !== undefined) {
         this.stats.duplicates++;
-        return this.send(ws, { type: "ack", cid: cid as number, seq: known });
+        return this.send(ws, { type: "ack", cid: cid as number, seq: known, buffer: st.undurable.has(known) || undefined });
       }
 
       const entries: Omit<LogEntry, "seq" | "epoch">[] = [];
@@ -382,10 +553,15 @@ export class Gateway {
         entries.push({ sender: pid, to: st.opponentOf(pid) ?? "gateway", cid: cid as number, type: m.type, payload: m });
       }
 
-      const stored = await this.append(st, entries);
+      // entries with a decision of the gateway exist in no client buffer, so they need the strict quorum
+      const assisted = this.strategy.name === "assisted" && entries.length === 1 && m.type !== "gameStart" && m.type !== "finished_redraw";
+      const staged = assisted ? await this.appendStaged(st, entries) : undefined;
+      const stored = staged?.full ?? (await this.append(st, entries));
       this.stats.moves++;
-      this.send(ws, { type: "ack", cid: cid as number, seq: stored[0]!.seq });
+      this.commitMs.observe(performance.now() - t0);
+      this.send(ws, { type: "ack", cid: cid as number, seq: stored[0]!.seq, buffer: assisted || undefined });
       this.deliver(st, stored);
+      if (staged) this.track(st, stored, t0, staged.durable);
       if (m.type === "gameStart" && st.value.status !== "running") {
         await this.save(st, { ...st.value, status: "running" });
       }
@@ -423,6 +599,35 @@ export class Gateway {
     this.timers.set(pid, { code, timer });
   }
 
+  metrics(): string {
+    const s = this.stats;
+    const c = (name: string, help: string, value: number): Sample => ({ name: `nlam_gateway_${name}_total`, type: "counter", help, value });
+    const g = (name: string, help: string, value: number): Sample => ({ name: `nlam_gateway_${name}`, type: "gauge", help, value });
+    let undurable = 0;
+    for (const st of this.sessions.values()) undurable += st.undurable.size;
+    return renderMetrics(
+      { gateway: this.id, variant: this.strategy.name, w: String(this.strategy.ackQuorum) },
+      [
+        c("moves", "Moves stored and acknowledged", s.moves),
+        c("duplicates", "Moves received again and not stored twice", s.duplicates),
+        c("resumes", "Players that resumed a session", s.resumes),
+        c("takeovers", "Sessions loaded from the store", s.takeovers),
+        c("redirects", "Clients redirected to another gateway", s.redirects),
+        c("resets", "Sessions dropped after a store error or lost ownership", s.resets),
+        c("dacks", "Durability confirmations", s.dacks),
+        c("second_stage_failed", "Moves the gateway had to write again for the second replica", s.secondStageFailed),
+        c("syncs", "Recoveries with client buffers", s.syncs),
+        c("restored", "Log entries restored from client buffers", s.restored),
+        c("holes", "Log entries missing after a recovery", s.holes),
+        g("players", "Connected players", this.clients.size),
+        g("sessions", "Sessions in the cache", this.sessions.size),
+        g("undurable", "Acknowledged moves on one replica only", undurable),
+        g("peers_down", "Gateways this gateway regards as down", this.peers.filter((p) => !this.peerUp(p.id)).length),
+      ],
+      [this.commitMs, this.durableMs],
+    );
+  }
+
   handle(ws: Client): void {
     ws.on("message", (raw) => {
       let data: any;
@@ -452,6 +657,9 @@ export class Gateway {
           break;
         case "resume":
           work = this.resume(ws, data.code, data.lastSeq);
+          break;
+        case "synced":
+          work = this.synced(ws, data);
           break;
         case "move":
           work = this.move(ws, data.cid, data.msg);
@@ -488,6 +696,9 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, gateway: gateway.id, peers: gateway.peerStatus(), stats: gateway.stats }));
+    } else if (req.url === "/metrics") {
+      res.writeHead(200, { "content-type": "text/plain; version=0.0.4" });
+      res.end(gateway.metrics());
     } else {
       res.writeHead(404).end();
     }
@@ -502,7 +713,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
     port,
     url: `ws://127.0.0.1:${port}`,
     async close() {
-      gateway.stopPeerChecks();
+      gateway.stop();
       for (const ws of wss.clients) ws.terminate();
       await new Promise<void>((r) => wss.close(() => r()));
       server.closeAllConnections();

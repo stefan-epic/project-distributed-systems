@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { startStoreNode, type StoreNode } from "../../store/src/http.ts";
-import { startGateway, type RunningGateway, type GatewayPeer } from "../src/gateway.ts";
+import { startGateway, type RunningGateway, type GatewayOptions, type GatewayPeer } from "../src/gateway.ts";
 import { freePort } from "../../store/test/clusterHelpers.ts";
 import { HttpKv } from "../src/storeClient.ts";
 
@@ -110,7 +110,7 @@ export async function pair(url: string, a = new Player("AAAAAA"), b = new Player
 }
 
 /** Two gateways that know each other, in front of the given store nodes. */
-export async function gatewayPair(nodes: StoreNode[]) {
+export async function gatewayPair(nodes: StoreNode[], opts: Partial<GatewayOptions> = {}) {
   const ports = [await freePort(), await freePort()];
   const peers: GatewayPeer[] = ports.map((p, i) => ({ id: `g${i + 1}`, url: `ws://127.0.0.1:${p}`, healthUrl: `http://127.0.0.1:${p}/health` }));
   const start = (i: number) =>
@@ -122,6 +122,7 @@ export async function gatewayPair(nodes: StoreNode[]) {
       peerCheckMs: 100,
       reconnectWaitMs: 60_000,
       log: () => {},
+      ...opts,
     });
   const gws: RunningGateway[] = [await start(0), await start(1)];
   return { gws, peers, start };
