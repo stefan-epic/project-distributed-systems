@@ -20,6 +20,7 @@ export class Store {
   readonly engine = new Engine();
   readonly wal: Wal;
   private onFatal: (e: Error) => void;
+  private closed = false;
   replayed = { records: 0, truncatedBytes: 0 };
 
   constructor(opts: StoreOptions) {
@@ -42,6 +43,7 @@ export class Store {
 
   private async commit(r: WalRecord | null): Promise<void> {
     if (!r) return;
+    if (this.closed) throw new Error("store is closed");
     this.engine.apply(r);
     try {
       await this.wal.append(r);
@@ -117,6 +119,7 @@ export class Store {
   }
 
   close(): Promise<void> {
+    this.closed = true;
     return this.wal.close();
   }
 }

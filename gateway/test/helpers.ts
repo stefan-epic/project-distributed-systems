@@ -21,7 +21,7 @@ export async function newStore(dataDir?: string, port?: number): Promise<StoreNo
 }
 
 export function newGateway(store: StoreNode, id = "gateway-1", reconnectWaitMs = 60_000): Promise<RunningGateway> {
-  return startGateway({ store: new HttpKv(store.url, { timeoutMs: 500, retries: 1 }), gatewayId: id, reconnectWaitMs, log: () => {} });
+  return startGateway({ store: new HttpKv(store.url, { timeoutMs: 500, retries: 1 }), gatewayId: id, reconnectWaitMs, storeWaitMs: 0, log: () => {} });
 }
 
 /** A scripted player that speaks the gateway protocol directly. */

@@ -43,6 +43,7 @@ export interface GatewayOptions {
   host?: string;
   gatewayId?: string;
   reconnectWaitMs?: number;
+  storeWaitMs?: number;
   log?: (msg: string) => void;
   peers?: GatewayPeer[];
   publicUrl?: string;
@@ -58,12 +59,13 @@ export class Gateway {
   readonly strategy: ReplicationStrategy;
   readonly id: string;
   private reconnectWaitMs: number;
+  private storeWaitMs: number;
   private log: (msg: string) => void;
   private clients = new Map<string, Client>();
   private sessions = new Map<string, SessionState>();
   private locks = new Map<string, Promise<unknown>>();
   private timers = new Map<string, { code: string; timer: NodeJS.Timeout }>();
-  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0, dacks: 0, secondStageFailed: 0, syncs: 0, restored: 0, holes: 0, resets: 0 };
+  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0, dacks: 0, secondStageFailed: 0, syncs: 0, restored: 0, holes: 0, resets: 0, storeRetries: 0 };
   readonly commitMs = new Histogram("nlam_gateway_commit_ms", "Time from receiving a move until its ack in ms");
   readonly durableMs = new Histogram("nlam_gateway_durable_ms", "Time from receiving a move until two replicas have it in ms");
   readonly peers: GatewayPeer[];
@@ -76,6 +78,7 @@ export class Gateway {
     this.strategy = opts.strategy ?? strategy("strict", 2);
     this.id = opts.gatewayId ?? "gateway-1";
     this.reconnectWaitMs = opts.reconnectWaitMs ?? 20_000;
+    this.storeWaitMs = opts.storeWaitMs ?? 5000;
     this.log = opts.log ?? ((m) => console.log(m));
     this.peers = (opts.peers ?? []).filter((p) => p.id !== this.id);
     this.peerCheckMs = opts.peerCheckMs ?? 500;
@@ -201,10 +204,25 @@ export class Gateway {
     return entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch, at }) as LogEntry);
   }
 
+  // Repeats an append while the store is not available. This is safe because the entries stay the
+  // same, and it avoids dropping a session that would need a read quorum to be loaded again
+  private async persist<T>(st: SessionState, write: () => Promise<T>): Promise<T> {
+    const start = performance.now();
+    for (;;) {
+      try {
+        return await write();
+      } catch (e) {
+        if (e instanceof ConflictError || this.sessions.get(st.code) !== st || performance.now() - start > this.storeWaitMs) throw e;
+        this.stats.storeRetries++;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
+
   // Appends entries for a session (atomically) and updates the cached state
   private async append(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[], w?: number): Promise<LogEntry[]> {
     const full = this.number(st, entries);
-    await this.store.appendLog(st.logKey, full, w);
+    await this.persist(st, () => this.store.appendLog(st.logKey, full, w));
     for (const e of full) st.applyEntry(e);
     return full;
   }
@@ -212,7 +230,7 @@ export class Gateway {
   // Variant B: returns after the first replica; the second stage is followed with track()
   private async appendStaged(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]) {
     const full = this.number(st, entries);
-    const { durable } = await this.store.appendLogStaged(st.logKey, full, this.strategy.ackQuorum, this.strategy.durableQuorum);
+    const { durable } = await this.persist(st, () => this.store.appendLogStaged(st.logKey, full, this.strategy.ackQuorum, this.strategy.durableQuorum));
     for (const e of full) {
       st.applyEntry(e);
       st.undurable.add(e.seq);
@@ -615,6 +633,7 @@ export class Gateway {
         c("takeovers", "Sessions loaded from the store", s.takeovers),
         c("redirects", "Clients redirected to another gateway", s.redirects),
         c("resets", "Sessions dropped after a store error or lost ownership", s.resets),
+        c("store_retries", "Appends repeated because the store was not available", s.storeRetries),
         c("dacks", "Durability confirmations", s.dacks),
         c("second_stage_failed", "Moves the gateway had to write again for the second replica", s.secondStageFailed),
         c("syncs", "Recoveries with client buffers", s.syncs),

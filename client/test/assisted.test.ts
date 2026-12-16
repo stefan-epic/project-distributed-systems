@@ -164,3 +164,14 @@ test("assisted: after a takeover the session ends if the other player does not c
   await until(() => t.A.got.some((m) => m.type === "sessionDeleted"), 10000);
   await stop(t);
 });
+
+test("assisted: two of three store nodes crash; the running match goes on with the remaining one", async () => {
+  const t = await setup("b2", { strategy: assisted });
+  t.A.s.send({ type: "play", n: 1 });
+  await until(() => t.B.plays().includes(1));
+  await Promise.all([t.coordinator.close(), t.others[0]!.close()]);
+  for (let n = 2; n <= 4; n++) (n % 2 ? t.A : t.B).s.send({ type: "play", n });
+  await until(() => t.A.acked.includes(3) && t.B.acked.includes(4), 10000);
+  assert.equal(t.gws[0]!.gateway.stats.resets, 0);
+  await stop(t);
+});
