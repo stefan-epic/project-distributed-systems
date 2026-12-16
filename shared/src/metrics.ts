@@ -52,5 +52,8 @@ export interface Sample {
 
 export function renderMetrics(base: Labels, samples: Sample[], histograms: Histogram[]): string {
   const simple = samples.map((s) => `# HELP ${s.name} ${s.help}\n# TYPE ${s.name} ${s.type}\n${s.name}${labelText(base)} ${s.value}\n`);
+  const cpu = process.cpuUsage();
+  simple.push(`# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total${labelText(base)} ${(cpu.user + cpu.system) / 1e6}\n`);
+  simple.push(`# TYPE process_resident_memory_bytes gauge\nprocess_resident_memory_bytes${labelText(base)} ${process.memoryUsage.rss()}\n`);
   return simple.join("") + histograms.map((h) => h.render(base)).join("");
 }

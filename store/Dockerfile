@@ -1,5 +1,6 @@
 # Build from the repository root: docker build -f store/Dockerfile .
 FROM node:24-alpine
+RUN apk add --no-cache iproute2-tc
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY shared/package.json shared/

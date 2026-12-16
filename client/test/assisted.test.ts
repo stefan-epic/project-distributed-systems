@@ -135,12 +135,7 @@ test("assisted: moves are lost if gateway, only replica and both buffers are gon
 });
 
 test("strict with W=1: the same crash loses acknowledged moves", async () => {
-  const t = await setup("w1", {});
-  const weak = strategy("strict", 1);
-  for (const g of t.gws) {
-    const append = g.gateway.store.appendLog.bind(g.gateway.store);
-    g.gateway.store.appendLog = (key, entries) => append(key, entries, weak.ackQuorum);
-  }
+  const t = await setup("w1", { strategy: strategy("strict", 1) });
   await loseOnlyReplica(t);
   await until(() => t.gws[1]!.gateway.stats.resumes === 2, 15000);
   assert.deepEqual(await playsIn(t, t.others), [1]);

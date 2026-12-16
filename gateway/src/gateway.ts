@@ -202,9 +202,9 @@ export class Gateway {
   }
 
   // Appends entries for a session (atomically) and updates the cached state
-  private async append(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]): Promise<LogEntry[]> {
+  private async append(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[], w?: number): Promise<LogEntry[]> {
     const full = this.number(st, entries);
-    await this.store.appendLog(st.logKey, full);
+    await this.store.appendLog(st.logKey, full, w);
     for (const e of full) st.applyEntry(e);
     return full;
   }
@@ -553,10 +553,11 @@ export class Gateway {
         entries.push({ sender: pid, to: st.opponentOf(pid) ?? "gateway", cid: cid as number, type: m.type, payload: m });
       }
 
-      // entries with a decision of the gateway exist in no client buffer, so they need the strict quorum
-      const assisted = this.strategy.name === "assisted" && entries.length === 1 && m.type !== "gameStart" && m.type !== "finished_redraw";
+      // a decision of the gateway exists in no client buffer, so it always needs the default quorum
+      const relayed = m.type !== "gameStart" && m.type !== "finished_redraw";
+      const assisted = relayed && this.strategy.name === "assisted";
       const staged = assisted ? await this.appendStaged(st, entries) : undefined;
-      const stored = staged?.full ?? (await this.append(st, entries));
+      const stored = staged?.full ?? (await this.append(st, entries, relayed ? this.strategy.ackQuorum : undefined));
       this.stats.moves++;
       this.commitMs.observe(performance.now() - t0);
       this.send(ws, { type: "ack", cid: cid as number, seq: stored[0]!.seq, buffer: assisted || undefined });
@@ -695,7 +696,7 @@ export async function startGateway(opts: GatewayOptions): Promise<RunningGateway
   const server = createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, gateway: gateway.id, peers: gateway.peerStatus(), stats: gateway.stats }));
+      res.end(JSON.stringify({ ok: true, gateway: gateway.id, variant: gateway.strategy.name, w: gateway.strategy.ackQuorum, peers: gateway.peerStatus(), stats: gateway.stats }));
     } else if (req.url === "/metrics") {
       res.writeHead(200, { "content-type": "text/plain; version=0.0.4" });
       res.end(gateway.metrics());

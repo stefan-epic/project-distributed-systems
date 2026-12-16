@@ -1,13 +1,17 @@
-# Local deployment for MS3: three store nodes (two more in the profile "scale"), two gateways,
-# the browser client.
+# Local deployment: three store nodes (two more in the profile "scale"), two gateways, the
+# browser client, and Prometheus + Grafana in the profile "monitoring".
 #   docker compose up --build -d                    start
 #   open http://localhost:8000                      game (two browser windows)
 #   docker compose --profile scale up -d store4     start a fifth/fourth node outside the ring
 #   node scripts/cluster.ts join store4             let it join (keys are moved to it)
 #   node scripts/cluster.ts status                  membership, keys per node, hints
-#   docker compose --profile scale down -v          stop everything and delete the data
+#   VARIANT=assisted docker compose up -d           gateways with Variant B (default: strict, A)
+#   docker compose --profile monitoring up -d       Grafana on http://localhost:3000
+#   docker compose --profile "*" down -v            stop everything and delete the data
 x-store: &store
   build: { context: ., dockerfile: store/Dockerfile }
+  # for network delays with tc netem (scripts/faults.ts)
+  cap_add: [NET_ADMIN]
   environment: &store-env
     DATA_DIR: /data
     WAL_SYNC: fsync
@@ -23,8 +27,8 @@ x-gateway: &gateway
 
 x-gateway-env: &gateway-env
   STORE_URLS: http://store1:7000,http://store2:7000,http://store3:7000
-  STORE_R: ${STORE_R:-2}
   STORE_W: ${STORE_W:-2}
+  VARIANT: ${VARIANT:-strict}
   # id|WebSocket URL for the browser|health URL inside the Docker network
   PEERS: gateway1|ws://localhost:8080|http://gateway1:8080/health,gateway2|ws://localhost:8081|http://gateway2:8080/health
 
@@ -74,6 +78,26 @@ services:
     ports:
       - "8000:80"
     depends_on: [gateway1, gateway2]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: [monitoring]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/nlam.json
+    volumes:
+      - ./monitoring/grafana/datasource.yml:/etc/grafana/provisioning/datasources/datasource.yml:ro
+      - ./monitoring/grafana/provider.yml:/etc/grafana/provisioning/dashboards/provider.yml:ro
+      - ./monitoring/grafana/nlam.json:/etc/grafana/dashboards/nlam.json:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
 
 volumes:
   store1-data:

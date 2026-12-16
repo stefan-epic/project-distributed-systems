@@ -1,8 +1,9 @@
 // The two compared replication strategies for game moves.
-//   strict    Variant A: a move is acknowledged after W replicas stored it.
+//   strict    Variant A: a move is acknowledged after W replicas stored it (W = 2; 1 and 3 for reference).
 //   assisted  Variant B: a move is acknowledged after one replica stored it; both clients keep
 //             it in a buffer until a second replica has it (client-assisted durability).
-// Session metadata, fences and entries created by the gateway always use the strict quorum W.
+// Session metadata, fences and entries created by the gateway always use the
+// store client's write quorum (2), in every variant.
 export type VariantName = "strict" | "assisted";
 
 export interface ReplicationStrategy {
