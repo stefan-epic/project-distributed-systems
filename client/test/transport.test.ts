@@ -164,3 +164,18 @@ test("store down for a few seconds: the client keeps trying and the move arrives
   A.s.close(); B.s.close();
   await gw.close(); await store.close();
 });
+
+test("a gateway that accepts the connection but never answers: the client moves on to the next one", async () => {
+  const { createServer } = await import("node:net");
+  const silent = createServer(() => {});
+  await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+  const store = await newStore();
+  const gw = await gatewayOn(store);
+  const s = new GameSocket([`ws://127.0.0.1:${(silent.address() as any).port}`], { reconnectDelay: 50, connectTimeout: 200, log: () => {} });
+  s.urls.push(gw.url);
+  await until(() => s.playerId !== null);
+  assert.equal(s.url, gw.url);
+  s.close();
+  silent.close();
+  await gw.close(); await store.close();
+});

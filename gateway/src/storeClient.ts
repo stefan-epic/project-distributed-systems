@@ -53,6 +53,11 @@ export class HttpKv implements KvApi {
     this.w = opts.w ?? 2;
   }
 
+  // Moves on to the next node, unless another request that failed at the same time already did
+  private skip(base: string): void {
+    if (this.bases[this.current % this.bases.length] === base) this.current++;
+  }
+
   private async call(method: string, path: string, body: unknown, idempotent: boolean): Promise<{ status: number; body: any }> {
     let lastError: unknown;
     const attempts = idempotent ? this.retries + 1 : 1;
@@ -72,14 +77,14 @@ export class HttpKv implements KvApi {
         if (res.status === 409) throw new ConflictError(json.error ?? "conflict", json.current);
         if (res.status >= 500) {
           lastError = new StoreUnavailable(`store answered ${res.status}`);
-          this.current++; // try another node next time
+          this.skip(base);
           continue;
         }
         return { status: res.status, body: json };
       } catch (e) {
         if (e instanceof ConflictError) throw e;
         lastError = e;
-        this.current++; // node not reachable: use the next one
+        this.skip(base);
         // A conditional put may only go to another node if the connection was refused: after a
         // timeout the first node may have applied it already.
         const refused = e instanceof Unresolvable || /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ECONNRESET/.test(String((e as any)?.cause?.code ?? ""));
@@ -151,7 +156,7 @@ export class HttpKv implements KvApi {
       } catch (e) {
         if (e instanceof ConflictError) throw e;
         lastError = e;
-        this.current++;
+        this.skip(base);
       }
     }
     throw lastError instanceof StoreUnavailable ? lastError : new StoreUnavailable(`store not reachable: ${String(lastError)}`);

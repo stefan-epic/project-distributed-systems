@@ -90,3 +90,14 @@ test("store node crash under load: every acknowledged move is still in the log",
   await Promise.all(gws.map((g) => g.close()));
   await Promise.all(alive.map((x) => x.close()));
 });
+
+test("many requests failing at the same time move on to the next store node together", async () => {
+  const { nodes } = await startCluster(3, "gm");
+  await new HttpKv(nodes[1]!.url).put("session:M", { x: 1 });
+  await nodes[0]!.close();
+  await sleep(400);
+  const kv = new HttpKv(nodes.map((n) => n.url), { retries: 1 });
+  const got = await Promise.all(Array.from({ length: 30 }, () => kv.get("session:M")));
+  assert.equal(got.filter((g) => g?.value).length, 30);
+  await Promise.all(nodes.slice(1).map((n) => n.close()));
+});

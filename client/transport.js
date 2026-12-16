@@ -10,7 +10,7 @@
 //  - drops messages it has already seen (by seq), so every game message reaches the
 //    game code exactly once and in log order,
 //  - knows several gateways: follows redirect(url) to the gateway responsible for a
-//    session and tries the next gateway when one cannot be reached,
+//    session and tries the next gateway when one cannot be reached or does not answer in time,
 //  - Variant B: keeps own and received moves marked with buffer until dack(seq) says that two
 //    replicas have them, and sends this buffer when a gateway asks for it (sync).
 // Limitation: the outbox, the buffer and the game state live in the page. Reloading the page ends the
@@ -30,6 +30,7 @@
       this.pendingJoin = null;
       this.WS = options.WebSocket || global.WebSocket;
       this.minDelay = options.reconnectDelay ?? 1000;
+      this.connectTimeout = options.connectTimeout ?? 2000;
       this.maxDelay = options.maxReconnectDelay ?? 5000;
       this.log = options.log || ((...a) => console.log(...a));
       this.onmessage = null;
@@ -58,7 +59,13 @@
     _open() {
       const ws = new this.WS(this.url);
       this.ws = ws;
+      const timer = setTimeout(() => {
+        ws.onopen = ws.onmessage = null;
+        ws.close();
+        closed();
+      }, this.connectTimeout);
       ws.onopen = () => {
+        clearTimeout(timer);
         this.attempts = 0;
         this._raw({ type: "connect", id: this.playerId || undefined });
         if (this.pendingJoin && !this.code) this._raw(this.pendingJoin);
@@ -72,8 +79,10 @@
         this.dispatchEvent(new Event("open"));
       };
       ws.onmessage = (e) => this._receive(JSON.parse(e.data));
-      ws.onclose = () => {
+      const closed = () => {
+        clearTimeout(timer);
         if (this.ws !== ws) return;
+        this.ws = null;
         this.canSendMoves = false;
         if (this.redirecting) {
           this.redirecting = false;
@@ -86,6 +95,7 @@
         this.url = this.urls[this.index];
         if (!this.stopped) this._reconnect();
       };
+      ws.onclose = closed;
       ws.onerror = () => {};
     }
 
