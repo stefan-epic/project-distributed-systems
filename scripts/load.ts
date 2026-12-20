@@ -1,7 +1,6 @@
 // Load generator: many concurrent matches, played with the browser's session layer.
 //   node scripts/load.ts --sessions 50 --seconds 30 --speed 0 --out result.json
-//     --trace    scripts/traces/synthetic.json   messages and think times of a match (see trace.ts)
-//     --speed    divides the think times; 0 = no think time
+//     --speed    divides the think times of the trace (scripts/traces/synthetic.json); 0 = no think time
 //     --faults   "5 kill store2; 15 start store2; 20 reload; 25 join store4"   second and command (see faults.ts);
 //                reload empties the outbox and the buffer of every client, like a page reload;
 //                "6 kill store1 && reload" runs the second command right after the first
@@ -28,21 +27,18 @@ const { values: opt } = parseArgs({
   options: {
     sessions: { type: "string", default: "10" },
     seconds: { type: "string", default: "20" },
-    warmup: { type: "string", default: "2" },
     speed: { type: "string", default: "0" },
-    trace: { type: "string", default: fileURLToPath(new URL("traces/synthetic.json", import.meta.url)) },
     faults: { type: "string", default: "" },
     label: { type: "string", default: "" },
     out: { type: "string" },
   },
 });
 const GATEWAYS = GATEWAY_URLS.split(",");
-const STORES = STORE_URLS;
 const sessions = Number(opt.sessions);
 const seconds = Number(opt.seconds);
-const warmup = Number(opt.warmup);
+const warmup = 2;
 const speed = Number(opt.speed);
-const trace = JSON.parse(readFileSync(opt.trace!, "utf8")) as { from: number; think: number; msg: { type: string } }[];
+const trace = JSON.parse(readFileSync(fileURLToPath(new URL("traces/synthetic.json", import.meta.url)), "utf8")) as { from: number; think: number; msg: { type: string } }[];
 const GATEWAY_DECISIONS = new Set(["gameStart", "finished_redraw"]);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -78,7 +74,6 @@ class LoadClient {
   received: number[] = [];
   ready = false;
   deleted = false;
-  maxBuffer = 0;
   private waiting = new Map<number, () => void>();
   private lostAt = 0;
 
@@ -98,7 +93,6 @@ class LoadClient {
         this.lostAt = 0;
       }
       receive(m);
-      this.maxBuffer = Math.max(this.maxBuffer, this.socket.buffer.length);
     };
     this.socket.onclose = () => {
       this.lostAt ||= performance.now();
@@ -225,9 +219,9 @@ function nextMessage(c: LoadClient): Promise<void> {
 }
 
 const health = await (await fetch(GATEWAYS[0]!.replace(/^ws/, "http") + "/health")).json() as { variant: string; w: number };
-const kv = new HttpKv(STORES, { r: 3 });
-const kv2 = new HttpKv(STORES, { r: 2 });
-const status = await (await fetch(STORES.split(",")[0] + "/admin/status")).json() as { members: { id: string }[] };
+const kv = new HttpKv(STORE_URLS, { r: 3 });
+const kv2 = new HttpKv(STORE_URLS, { r: 2 });
+const status = await (await fetch(STORE_URLS.split(",")[0] + "/admin/status")).json() as { members: { id: string }[] };
 const storeIds = status.members.map((m) => m.id).sort();
 const ring = new Ring(storeIds, 64);
 const matches = Array.from({ length: sessions }, (_, i) => new Match(i));
@@ -272,13 +266,11 @@ const result = {
   sessions,
   seconds,
   speed,
-  trace: opt.trace!.split(/[\\/]/).at(-1),
   faults: faultLog,
   commit: { n: ms.length, p50: round(weightedPct(measured, 50)), p95: round(weightedPct(measured, 95)), p99: round(weightedPct(measured, 99)), max: round(ms.reduce((a, b) => Math.max(a, b), 0)) },
   movesPerSecond: round(ms.length / (seconds - warmup)),
   resume: { n: resumeMs.length, p50: round(pct(resumeMs, 50)), max: round(Math.max(0, ...resumeMs)) },
   longestStall: round(Math.max(...matches.map((m) => m.longestStall))),
-  maxBuffer: Math.max(...matches.flatMap((m) => m.players.map((p) => p.maxBuffer))),
   ...total,
   failedSessions: matches.filter((m) => m.error).map((m) => m.error),
   timeline,

@@ -4,7 +4,6 @@
 //   STORE_W      write quorum for moves in Variant A (default 2); everything else uses R = W = 2
 //   VARIANT      strict (A, default): ack after W replicas; assisted (B): ack after one replica
 //   PEERS        the other gateways: "id|publicWsUrl|healthHttpUrl,..." (default: none)
-//   PUBLIC_URL   WebSocket URL of this gateway as clients reach it (for the peers' redirects)
 import { startGateway, type GatewayPeer } from "./gateway.ts";
 import { HttpKv } from "./storeClient.ts";
 import { strategy } from "../../shared/src/replication.ts";
@@ -28,7 +27,6 @@ const gw = await startGateway({
   gatewayId: process.env.GATEWAY_ID ?? "gateway-1",
   reconnectWaitMs: Number(process.env.RECONNECT_WAIT_MS ?? 20000),
   peers,
-  publicUrl: process.env.PUBLIC_URL,
 });
 console.log(
   `## ${gw.gateway.id} is up on port ${gw.port}; store ${storeUrls} (R=${store.r}, W=${store.w}), variant ${variant.name}, moves acknowledged after ${variant.ackQuorum} replica(s); ` +

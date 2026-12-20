@@ -21,7 +21,6 @@
     "load": "node scripts/load.ts",
     "compare": "node scripts/compare.ts",
     "faults": "node scripts/faults.ts",
-    "trace": "node scripts/trace.ts",
     "cluster": "node scripts/cluster.ts"
   },
   "devDependencies": {

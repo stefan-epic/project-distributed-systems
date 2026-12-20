@@ -38,7 +38,6 @@ export interface LogEntry {
   type: string;
   payload: unknown;
   epoch: number;
-  at?: number;
 }
 
 export interface LogRead {

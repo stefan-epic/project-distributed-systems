@@ -17,22 +17,6 @@ provider "aws" {
   region = "us-east-1"
 }
 
-variable "instance_type" {
-  type    = string
-  default = "t3.medium"
-}
-
-variable "bench_instance_type" {
-  type    = string
-  default = "t3.large"
-}
-
-# who may open the game, Grafana and ssh; e.g. "203.0.113.7/32" for one address
-variable "allowed_cidr" {
-  type    = string
-  default = "0.0.0.0/0"
-}
-
 locals {
   azs = ["us-east-1a", "us-east-1b", "us-east-1c"]
   # host number = last part of the fixed private IP in the default subnet of the zone
@@ -49,28 +33,17 @@ locals {
   bench_ip = cidrhost(data.aws_subnet.zone["us-east-1c"].cidr_block, 30)
   seeds    = join(",", [for id in ["store1", "store2", "store3"] : "${id}=http://${local.ip[id]}:7000"])
 
-  container_env = {
-    store = { for id, n in local.nodes : id => join("\n", [
-      "NODE_ID=${id}",
-      "NODE_URL=http://${local.ip[id]}:7000",
-      "DATA_DIR=/data",
-      "WAL_SYNC=fsync",
-      "N=3",
-      "SEEDS=${local.seeds}",
-    ]) if n.kind == "store" }
-    gateway = { for id, n in local.nodes : id => join("\n", [
-      "GATEWAY_ID=${id}",
-      "STORE_URLS=${join(",", [for s in ["store1", "store2", "store3"] : "http://${local.ip[s]}:7000"])}",
-      "STORE_W=2",
-      "VARIANT=strict",
-      "PEERS=${join(",", [for g in ["gateway1", "gateway2"] : "${g}|ws://${aws_eip.gateway[g].public_ip}:8080|http://${local.ip[g]}:8080/health"])}",
-    ]) if n.kind == "gateway" }
-  }
-
-  hosts = merge(
-    { for id, n in local.nodes : id => { ip = local.ip[id] } if n.kind == "store" },
-    { for g in ["gateway1", "gateway2"] : g => { ip = local.ip[g], public = aws_eip.gateway[g].public_ip } },
-  )
+  # environment of the container of each instance
+  env = { for id, n in local.nodes : id => join("\n", n.kind == "store" ? [
+    "NODE_ID=${id}",
+    "NODE_URL=http://${local.ip[id]}:7000",
+    "DATA_DIR=/data",
+    "SEEDS=${local.seeds}",
+    ] : [
+    "GATEWAY_ID=${id}",
+    "STORE_URLS=${join(",", [for s in ["store1", "store2", "store3"] : "http://${local.ip[s]}:7000"])}",
+    "PEERS=${join(",", [for g in ["gateway1", "gateway2"] : "${g}|ws://${aws_eip.gateway[g].public_ip}:8080|http://${local.ip[g]}:8080/health"])}",
+  ]) }
 }
 
 data "aws_subnet" "zone" {
@@ -96,28 +69,28 @@ resource "aws_security_group" "nlam" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = [var.allowed_cidr]
+    cidr_blocks = ["0.0.0.0/0"]
   }
   ingress {
     description = "gateways (WebSocket)"
     from_port   = 8080
     to_port     = 8080
     protocol    = "tcp"
-    cidr_blocks = [var.allowed_cidr]
+    cidr_blocks = ["0.0.0.0/0"]
   }
   ingress {
     description = "client web server"
     from_port   = 8000
     to_port     = 8000
     protocol    = "tcp"
-    cidr_blocks = [var.allowed_cidr]
+    cidr_blocks = ["0.0.0.0/0"]
   }
   ingress {
     description = "Grafana"
     from_port   = 3000
     to_port     = 3000
     protocol    = "tcp"
-    cidr_blocks = [var.allowed_cidr]
+    cidr_blocks = ["0.0.0.0/0"]
   }
   ingress {
     description = "everything between the instances of this group"
@@ -178,7 +151,7 @@ resource "aws_s3_object" "src" {
 resource "aws_instance" "node" {
   for_each               = local.nodes
   ami                    = data.aws_ami.al2023.id
-  instance_type          = var.instance_type
+  instance_type          = "t3.medium"
   key_name               = "vockey"
   iam_instance_profile   = "LabInstanceProfile"
   subnet_id              = data.aws_subnet.zone[each.value.az].id
@@ -193,7 +166,7 @@ resource "aws_instance" "node" {
     kind          = each.value.kind
     port          = each.value.kind == "store" ? 7000 : 8080
     docker_opts   = each.value.kind == "store" ? "--cap-add NET_ADMIN -v /data:/data" : ""
-    container_env = local.container_env[each.value.kind][each.key]
+    container_env = local.env[each.key]
     bucket        = aws_s3_bucket.src.id
     ssh_key       = tls_private_key.internal.public_key_openssh
     svc_sh        = base64encode(file("${path.module}/svc.sh"))
@@ -202,7 +175,7 @@ resource "aws_instance" "node" {
 
 resource "aws_instance" "bench" {
   ami                    = data.aws_ami.al2023.id
-  instance_type          = var.bench_instance_type
+  instance_type          = "t3.large"
   key_name               = "vockey"
   iam_instance_profile   = "LabInstanceProfile"
   subnet_id              = data.aws_subnet.zone["us-east-1c"].id
@@ -219,7 +192,7 @@ resource "aws_instance" "bench" {
   user_data = replace(templatefile("${path.module}/bench.sh.tftpl", {
     bucket        = aws_s3_bucket.src.id
     ssh_key       = tls_private_key.internal.private_key_openssh
-    hosts_json    = jsonencode(local.hosts)
+    hosts_json    = jsonencode(local.ip)
     client_config = join(",", [for g in ["gateway1", "gateway2"] : "${aws_eip.gateway[g].public_ip}:8080"])
     prometheus = yamlencode({
       global = { scrape_interval = "1s", scrape_timeout = "900ms" }

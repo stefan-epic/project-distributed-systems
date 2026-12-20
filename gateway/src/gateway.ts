@@ -20,7 +20,7 @@ import type { GameMessage, GatewayMessage } from "../../shared/src/protocol.ts";
 import { SessionState, type BufferedMove, sessionKey, logKey, isFor, PLAYERS_MARKER } from "./session.ts";
 import { rendezvous } from "../../shared/src/hash.ts";
 import { strategy, type ReplicationStrategy } from "../../shared/src/replication.ts";
-import { Histogram, renderMetrics, type Sample } from "../../shared/src/metrics.ts";
+import { Histogram, renderMetrics } from "../../shared/src/metrics.ts";
 import { resolveUrl } from "../../shared/src/resolve.ts";
 
 interface Client extends WebSocket {
@@ -46,7 +46,6 @@ export interface GatewayOptions {
   storeWaitMs?: number;
   log?: (msg: string) => void;
   peers?: GatewayPeer[];
-  publicUrl?: string;
   peerCheckMs?: number;
 }
 
@@ -65,7 +64,7 @@ export class Gateway {
   private sessions = new Map<string, SessionState>();
   private locks = new Map<string, Promise<unknown>>();
   private timers = new Map<string, { code: string; timer: NodeJS.Timeout }>();
-  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0, dacks: 0, secondStageFailed: 0, syncs: 0, restored: 0, holes: 0, resets: 0, storeRetries: 0 };
+  stats = { moves: 0, duplicates: 0, resumes: 0, takeovers: 0, redirects: 0, dacks: 0, secondStageFailed: 0, syncs: 0, restored: 0, resets: 0 };
   readonly commitMs = new Histogram("nlam_gateway_commit_ms", "Time from receiving a move until its ack in ms");
   readonly durableMs = new Histogram("nlam_gateway_durable_ms", "Time from receiving a move until two replicas have it in ms");
   readonly peers: GatewayPeer[];
@@ -200,8 +199,7 @@ export class Gateway {
   }
 
   private number(st: SessionState, entries: Omit<LogEntry, "seq" | "epoch">[]): LogEntry[] {
-    const at = Date.now();
-    return entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch, at }) as LogEntry);
+    return entries.map((e, i) => ({ ...e, seq: st.nextSeq + i, epoch: st.epoch }) as LogEntry);
   }
 
   // Repeats an append while the store is not available. This is safe because the entries stay the
@@ -213,7 +211,6 @@ export class Gateway {
         return await write();
       } catch (e) {
         if (e instanceof ConflictError || this.sessions.get(st.code) !== st || performance.now() - start > this.storeWaitMs) throw e;
-        this.stats.storeRetries++;
         await new Promise((r) => setTimeout(r, 100));
       }
     }
@@ -331,7 +328,7 @@ export class Gateway {
       const id = `${b.from}|${b.cid}`;
       if (restored.has(id) || st.seqOf(b.from, b.cid) !== undefined) continue;
       restored.add(id);
-      const e: LogEntry = { seq: b.seq, sender: b.from, to: st.opponentOf(b.from) ?? "gateway", cid: b.cid, type: b.msg.type, payload: b.msg, epoch: st.epoch, at: Date.now() };
+      const e: LogEntry = { seq: b.seq, sender: b.from, to: st.opponentOf(b.from) ?? "gateway", cid: b.cid, type: b.msg.type, payload: b.msg, epoch: st.epoch };
       if (log.has(b.seq)) displaced.push(e);
       else log.set(b.seq, e);
     }
@@ -345,7 +342,6 @@ export class Gateway {
     st.sentDurable = st.head();
     this.endSync(st);
     this.stats.restored += restored.size;
-    this.stats.holes += st.head() - st.log.length;
     this.log(`# Session ${st.code}: buffers of both players merged, ${restored.size} entries restored, ${st.head() - st.log.length} missing`);
     for (const p of st.value.players) {
       const ws = this.online(p, st.code);
@@ -619,34 +615,25 @@ export class Gateway {
   }
 
   metrics(): string {
-    const s = this.stats;
-    const c = (name: string, help: string, value: number): Sample => ({ name: `nlam_gateway_${name}_total`, type: "counter", help, value });
-    const g = (name: string, help: string, value: number): Sample => ({ name: `nlam_gateway_${name}`, type: "gauge", help, value });
     let undurable = 0;
     for (const st of this.sessions.values()) undurable += st.undurable.size;
+    const n = (name: string, help: string, value: number) => ({ name: `nlam_gateway_${name}`, help, value });
     return renderMetrics(
-      { gateway: this.id, variant: this.strategy.name, w: String(this.strategy.ackQuorum) },
+      { gateway: this.id, variant: this.strategy.name },
       [
-        c("moves", "Moves stored and acknowledged", s.moves),
-        c("duplicates", "Moves received again and not stored twice", s.duplicates),
-        c("resumes", "Players that resumed a session", s.resumes),
-        c("takeovers", "Sessions loaded from the store", s.takeovers),
-        c("redirects", "Clients redirected to another gateway", s.redirects),
-        c("resets", "Sessions dropped after a store error or lost ownership", s.resets),
-        c("store_retries", "Appends repeated because the store was not available", s.storeRetries),
-        c("dacks", "Durability confirmations", s.dacks),
-        c("second_stage_failed", "Moves the gateway had to write again for the second replica", s.secondStageFailed),
-        c("syncs", "Recoveries with client buffers", s.syncs),
-        c("restored", "Log entries restored from client buffers", s.restored),
-        c("holes", "Log entries missing after a recovery", s.holes),
-        g("players", "Connected players", this.clients.size),
-        g("sessions", "Sessions in the cache", this.sessions.size),
-        g("undurable", "Acknowledged moves on one replica only", undurable),
-        g("peers_down", "Gateways this gateway regards as down", this.peers.filter((p) => !this.peerUp(p.id)).length),
+        n("moves_total", "Moves stored and acknowledged", this.stats.moves),
+        n("resumes_total", "Players that resumed a session", this.stats.resumes),
+        n("takeovers_total", "Sessions loaded from the store", this.stats.takeovers),
+        n("syncs_total", "Recoveries with client buffers", this.stats.syncs),
+        n("restored_total", "Log entries restored from client buffers", this.stats.restored),
+        n("sessions", "Sessions in the cache", this.sessions.size),
+        n("players", "Connected players", this.clients.size),
+        n("undurable", "Acknowledged moves on one replica only", undurable),
       ],
       [this.commitMs, this.durableMs],
     );
   }
+
 
   handle(ws: Client): void {
     ws.on("message", (raw) => {

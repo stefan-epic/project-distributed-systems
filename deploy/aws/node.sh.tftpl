@@ -20,5 +20,5 @@ EOF
 echo '${svc_sh}' | base64 -d | tr -d '\r' > /opt/nlam/svc.sh
 chmod +x /opt/nlam/svc.sh
 
-/opt/nlam/svc.sh rebuild
+/opt/nlam/svc.sh build
 touch /opt/nlam/READY

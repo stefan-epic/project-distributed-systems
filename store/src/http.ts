@@ -147,14 +147,11 @@ export function createHandler(cluster: Cluster) {
       const coord = cluster.coordinatorFor(key);
       if (coord !== cluster.id && !req.headers["x-nlam-fwd"]) {
         try {
-          if (d !== undefined) {
-            const r = await cluster.forwardStream(coord, method, url.pathname + url.search, body);
-            res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
-            Readable.fromWeb(r.body as any).on("error", () => res.destroy()).pipe(res);
-            return;
-          }
           const r = await cluster.forward(coord, method, url.pathname + url.search, body);
-          return send(res, r.status, r.body);
+          if (d === undefined) return send(res, r.status, await r.json().catch(() => ({})));
+          res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" });
+          Readable.fromWeb(r.body as any).on("error", () => res.destroy()).pipe(res);
+          return;
         } catch {
           /* coordinator not reachable: coordinate here */
         }
@@ -162,9 +159,6 @@ export function createHandler(cluster: Cluster) {
 
       const r = q(url, "r");
       const w = q(url, "w");
-      const t0 = performance.now();
-      cluster.stats.requests++;
-      res.once("finish", () => cluster.requestMs.observe(performance.now() - t0, { op: `${method.toLowerCase()}_${parts.length === 3 ? "fence" : parts[0]}` }));
       if (isKv) {
         if (method === "GET") {
           const s = await cluster.get(key, r);
@@ -198,7 +192,6 @@ export function createHandler(cluster: Cluster) {
     } catch (e) {
       if (e instanceof StoreConflict) return send(res, 409, { error: e.reason, current: e.current });
       if (e instanceof HttpError) return send(res, e.status, { error: e.message });
-      if (e instanceof Unavailable) cluster.stats.unavailable++;
       if (e instanceof Unavailable) return send(res, 503, { error: "unavailable", detail: e.message });
       console.error(e);
       send(res, 500, { error: "internal" });

@@ -24,7 +24,7 @@ Details: [`report/main.pdf`](report/main.pdf).
 | `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
 | `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
 | `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `trace.ts` (export a match), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `stack.ts` (local or AWS). |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `stack.ts` (local or AWS). |
 | `monitoring/` | Prometheus configuration and Grafana dashboard. |
 | `deploy/aws/` | Terraform deployment for AWS (one instance per service, three availability zones) and `svc.sh`, which controls the container of an instance. |
 | `report/` | LaTeX sources of the report (IEEE template). |
@@ -49,14 +49,13 @@ docker compose --profile scale up -d store4   # extra node, outside the ring
 npm run cluster -- join store4        # copy keys to it, then make it a member
 npm run cluster -- leave store4       # copy its keys away, then remove it
 npm run cluster -- status             # membership, keys, hints and counters per node
-npm run cluster -- fault store2 300 0.1       # delay 300 ms / drop 10 % of store2's internal requests
+npm run faults -- replicas store2 300         # delay the requests from other store nodes to store2 by 300 ms
 
 docker compose --profile monitoring up -d     # Grafana: http://localhost:3000, Prometheus: http://localhost:9090
 npm run load -- --sessions 12 --seconds 20    # load generator; checks every acknowledged move in the store
 npm run load -- --sessions 12 --seconds 20 --faults "5 kill store2; 12 start store2"
 npm run faults -- netem store2 40             # 40 ms network delay for store2; "clear store2" removes it
 npm run compare -- results 3                  # all variants under the same conditions, 3 repetitions each
-npm run trace -- AB12 scripts/traces/m1.json  # export a running match as a trace for the load generator
 
 docker compose --profile "*" down -v          # stop and delete all store data
 ```
@@ -75,9 +74,8 @@ terraform init
 terraform apply                       # ~2 min, then ~5 min until all instances have built their images
 ssh -i labsuser.pem ec2-user@<bench>  # command in the output "bench"
 cd nlam
-bash deploy/aws/hosts.sh ready        # waits until every instance is ready
+bash deploy/aws/hosts.sh              # waits until every instance is ready
 node scripts/cluster.ts status
-bash deploy/aws/hosts.sh rtt          # round-trip times between the zones (for the report)
 nohup node scripts/compare.ts results/aws 3 > compare.log 2>&1 &   # comparison of the variants (MS4)
 tail -f compare.log               # Ctrl+C ends only the tail; the comparison goes on without the ssh session
 exit
@@ -85,7 +83,7 @@ scp -r -i labsuser.pem ec2-user@<bench>:nlam/results/aws ../../results/   # copy
 terraform destroy
 ```
 
-The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. After changing the code, `terraform apply` uploads the new source and `bash deploy/aws/hosts.sh rebuild` on the bench instance rebuilds all services. `allowed_cidr` (default `0.0.0.0/0`) restricts who can reach the game, Grafana and ssh. When the lab session ends, AWS stops the instances; after the next start only the bench instance has a new public address.
+The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. After changing the code, `terraform destroy` and `terraform apply` build everything again. When the lab session ends, AWS stops the instances; after the next start only the bench instance has a new public address.
 
 ## Milestones
 
