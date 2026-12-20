@@ -1,0 +1,45 @@
+#!/bin/bash
+# User data of the bench instance: Node.js 24 and the repository for the scripts, ssh key for the
+# other instances, Prometheus, Grafana and nginx for the client.
+set -eux
+dnf install -y docker unzip tar xz
+systemctl enable --now docker
+
+V=$(curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt | grep -o 'node-v24[^ ]*-linux-x64.tar.xz' | head -1)
+curl -fsSL "https://nodejs.org/dist/latest-v24.x/$V" | tar -xJ -C /usr/local --strip-components=1
+
+H=/home/ec2-user
+cat > $H/.ssh/id_ed25519 <<'EOF'
+${ssh_key}
+EOF
+chmod 600 $H/.ssh/id_ed25519
+
+aws s3 cp s3://${bucket}/src.zip /tmp/src.zip --quiet
+unzip -q /tmp/src.zip -d $H/nlam
+cat > $H/nlam/deploy/aws/hosts.json <<'EOF'
+${hosts_json}
+EOF
+echo 'export HOSTS_FILE=$HOME/nlam/deploy/aws/hosts.json' >> $H/.bashrc
+chown -R ec2-user:ec2-user $H
+sudo -u ec2-user bash -c "cd $H/nlam && npm ci --no-audit --no-fund"
+
+M=/opt/nlam/monitoring
+mkdir -p $M
+cat > $M/prometheus.yml <<'EOF'
+${prometheus}
+EOF
+sed 's#http://prometheus:9090#http://localhost:9090#' $H/nlam/monitoring/grafana/datasource.yml > $M/datasource.yml
+echo 'const CLIENT_CONFIG = "${client_config}";' > $M/config.js
+
+docker run -d --restart always --name prometheus --network host -v $M/prometheus.yml:/etc/prometheus/prometheus.yml:ro prom/prometheus:v3.1.0
+docker run -d --restart always --name grafana --network host \
+  -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+  -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/nlam.json \
+  -v $M/datasource.yml:/etc/grafana/provisioning/datasources/datasource.yml:ro \
+  -v $H/nlam/monitoring/grafana/provider.yml:/etc/grafana/provisioning/dashboards/provider.yml:ro \
+  -v $H/nlam/monitoring/grafana/nlam.json:/etc/grafana/dashboards/nlam.json:ro \
+  grafana/grafana:11.4.0
+docker run -d --restart always --name client -p 8000:80 \
+  -v $H/nlam/client:/usr/share/nginx/html:ro -v $M/config.js:/usr/share/nginx/html/config.js:ro \
+  nginx:1.27-alpine
+touch /opt/nlam/READY

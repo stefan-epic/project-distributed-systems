@@ -14,3 +14,11 @@ data/
 *.synctex.gz
 *.fdb_latexmk
 *.fls
+
+# Terraform (deploy/aws)
+.terraform/
+.build/
+*.tfstate
+*.tfstate.backup
+results/tmp/
+*.pem

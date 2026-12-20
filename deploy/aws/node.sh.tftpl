@@ -1,0 +1,24 @@
+#!/bin/bash
+# User data of a store or gateway instance: Docker, source from S3, image build, container start.
+set -eux
+dnf install -y docker unzip
+systemctl enable --now docker
+echo '${ssh_key}' >> /home/ec2-user/.ssh/authorized_keys
+mkdir -p /opt/nlam /data
+
+cat > /opt/nlam/service.env <<'EOF'
+SERVICE=${service}
+KIND=${kind}
+PORT=${port}
+IMAGE=nlam-${kind}
+DOCKER_OPTS="${docker_opts}"
+BUCKET=${bucket}
+EOF
+cat > /opt/nlam/container.env <<'EOF'
+${container_env}
+EOF
+echo '${svc_sh}' | base64 -d | tr -d '\r' > /opt/nlam/svc.sh
+chmod +x /opt/nlam/svc.sh
+
+/opt/nlam/svc.sh rebuild
+touch /opt/nlam/READY
