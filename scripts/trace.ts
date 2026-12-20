@@ -3,13 +3,14 @@
 import { writeFile } from "node:fs/promises";
 import { HttpKv } from "../gateway/src/storeClient.ts";
 import type { SessionValue } from "../shared/src/types.ts";
+import { STORE_URLS } from "./stack.ts";
 
 const [code, file] = process.argv.slice(2);
 if (!code || !file) {
   console.log("usage: node scripts/trace.ts <session code> <file>");
   process.exit(1);
 }
-const kv = new HttpKv(process.env.STORE_URLS ?? "http://localhost:7001,http://localhost:7002,http://localhost:7003");
+const kv = new HttpKv(STORE_URLS);
 const session = await kv.get<SessionValue>(`session:${code.toUpperCase()}`);
 if (!session?.value) throw new Error(`session ${code} not found`);
 const { entries } = await kv.readLog(`log:${session.value.logId}`);

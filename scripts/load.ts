@@ -2,8 +2,9 @@
 //   node scripts/load.ts --sessions 50 --seconds 30 --speed 0 --out result.json
 //     --trace    scripts/traces/synthetic.json   messages and think times of a match (see trace.ts)
 //     --speed    divides the think times; 0 = no think time
-//     --faults   "5 kill store2; 15 start store2; 20 reload"   second and command (see faults.ts);
-//                reload empties the outbox and the buffer of every client, like a page reload
+//     --faults   "5 kill store2; 15 start store2; 20 reload; 25 join store4"   second and command (see faults.ts);
+//                reload empties the outbox and the buffer of every client, like a page reload;
+//                "6 kill store1 && reload" runs the second command right after the first
 // A player sends the next message once the previous one is acknowledged and has reached the
 // opponent. Commit latency = sending a move until its ack. At the end every acknowledged move
 // is looked up in the store: it is lost if it is missing there.
@@ -18,6 +19,7 @@ import { HttpKv } from "../gateway/src/storeClient.ts";
 import type { SessionValue } from "../shared/src/types.ts";
 import { Ring } from "../store/src/ring.ts";
 import { inject } from "./faults.ts";
+import { GATEWAY_URLS, STORE_URLS } from "./stack.ts";
 
 runInThisContext(readFileSync(fileURLToPath(new URL("../client/transport.js", import.meta.url)), "utf8"));
 const GameSocket = (globalThis as any).GameSocket;
@@ -34,8 +36,8 @@ const { values: opt } = parseArgs({
     out: { type: "string" },
   },
 });
-const GATEWAYS = (process.env.GATEWAY_URLS ?? "ws://localhost:8080,ws://localhost:8081").split(",");
-const STORES = process.env.STORE_URLS ?? "http://localhost:7001,http://localhost:7002,http://localhost:7003";
+const GATEWAYS = GATEWAY_URLS.split(",");
+const STORES = STORE_URLS;
 const sessions = Number(opt.sessions);
 const seconds = Number(opt.seconds);
 const warmup = Number(opt.warmup);
@@ -232,14 +234,17 @@ const matches = Array.from({ length: sessions }, (_, i) => new Match(i));
 for (let i = 0; i < matches.length; i += 20) await Promise.all(matches.slice(i, i + 20).map((m) => m.open()));
 
 start = performance.now();
-const faultLog: { t: number; command: string }[] = [];
+const faultLog: { t: number; done: number; command: string }[] = [];
 const faults = opt.faults!.split(";").map((x) => x.trim()).filter(Boolean).map(async (f) => {
   const [at, ...command] = f.split(/\s+/);
   await sleep(Number(at) * 1000);
   const text = command.join(" ");
-  if (text === "reload") matches.forEach((m) => m.reload());
-  else await inject(text);
-  faultLog.push({ t: round((performance.now() - start) / 1000), command: text });
+  const t = round((performance.now() - start) / 1000);
+  for (const step of text.split("&&").map((x) => x.trim())) {
+    if (step === "reload") matches.forEach((m) => m.reload());
+    else await inject(step);
+  }
+  faultLog.push({ t, done: round((performance.now() - start) / 1000), command: text });
 });
 const playing = matches.map((m) => m.play().catch((e) => (m.error = String(e))));
 await sleep(seconds * 1000);

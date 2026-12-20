@@ -1,11 +1,12 @@
 // Runs load.ts for every variant under the same conditions and prints the medians.
 //   node scripts/compare.ts <output dir> [repetitions] [condition,condition,...]
-// The stack must be running (docker compose up -d). The order of the variants changes with every
-// repetition, so that slow drifts of the machine do not favour one of them.
+// The stack must be running (docker compose up -d, or on AWS with HOSTS_FILE, see stack.ts). The order
+// of the variants changes with every repetition, so that slow drifts of the machine do not favour one of them.
 import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { clearNetem, compose, delayReplicas, inject, netem } from "./faults.ts";
+import { clearNetem, delayReplicas, inject, netem } from "./faults.ts";
+import { recreate, up } from "./stack.ts";
 
 const exec = promisify(execFile);
 const STORES = ["store1", "store2", "store3"];
@@ -37,8 +38,8 @@ for (const name of names.split(",")) {
     for (let i = 0; i < VARIANTS.length; i++) {
       const v = VARIANTS[(i + rep) % VARIANTS.length]!;
       if (c.skip?.includes(v.label)) continue;
-      await compose(["up", "-d", "--wait", ...STORES]);
-      await compose(["up", "-d", "--wait", "--force-recreate", "--no-deps", "gateway1", "gateway2"], v.env);
+      await up(STORES);
+      await recreate(["gateway1", "gateway2"], v.env);
       for (const s of STORES) await clearNetem(s);
       for (const [s, ms] of c.delay) await netem(s, ms);
       if (c.replicas) for (const s of STORES) await delayReplicas(s, c.replicas);
