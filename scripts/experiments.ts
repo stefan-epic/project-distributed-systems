@@ -8,11 +8,12 @@
 //     elastic   store4 and store5 join and store5 leaves again under load
 // Every experiment starts with empty store nodes. The order of the variants changes with every
 // repetition. Results that already exist are kept, so an interrupted run can be continued.
+// A killed node is started again by the next run (up, recreate).
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { clearNetem, delayReplicas, inject, netem } from "./faults.ts";
+import { clearNetem, delayReplicas, netem } from "./faults.ts";
 import { admin, recreate, resetStores, up } from "./stack.ts";
 
 const exec = promisify(execFile);
@@ -35,7 +36,6 @@ type Run = {
   replicas?: number;
   speed?: number;
   faults?: string;
-  after?: string;
   reset?: boolean;
 };
 const EXPERIMENTS: Record<string, Run[]> = {
@@ -52,8 +52,8 @@ const EXPERIMENTS: Record<string, Run[]> = {
   // "twodown" uses think times: without them every match reaches the gateway's decisions (coin toss,
   // end of the redraw) many times per second, and these always need two replicas.
   crash: [
-    { name: "crash", sessions: 30, seconds: 14, variants: NO_W3, replicas: 40, faults: "6 kill store1 gateway1", after: "start store1 gateway1" },
-    { name: "reload", sessions: 30, seconds: 14, variants: NO_W3, replicas: 40, faults: "6 kill store1 gateway1 && reload", after: "start store1 gateway1" },
+    { name: "crash", sessions: 30, seconds: 14, variants: NO_W3, replicas: 40, faults: "6 kill store1 gateway1" },
+    { name: "reload", sessions: 30, seconds: 14, variants: NO_W3, replicas: 40, faults: "6 kill store1 gateway1 && reload" },
     { name: "twodown", sessions: 12, seconds: 30, speed: 5, variants: NO_W3, faults: "8 kill store2 store3; 18 start store2 store3" },
   ],
   elastic: [
@@ -63,15 +63,12 @@ const EXPERIMENTS: Record<string, Run[]> = {
 
 const [dir, names, repetitions = "3"] = process.argv.slice(2);
 if (!dir || !names) throw new Error("usage: node scripts/experiments.ts <output dir> <load,slow,crash,elastic> [repetitions]");
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)]!;
 
-async function clusterStats() {
-  const stats: Record<string, unknown> = {};
-  for (const id of ["store1", "store2", "store3", "store4", "store5"]) {
-    const s = await admin(id, "/admin/status").catch(() => undefined);
-    if (s?.status === 200) stats[id] = { keys: s.body.keys, members: s.body.members.map((m: any) => `${m.id}:${m.state}`), ...s.body.stats };
-  }
-  return stats;
+// bytes the store nodes copied in membership changes (Experiment 4)
+async function movedBytes(): Promise<number> {
+  let sum = 0;
+  for (const id of ["store1", "store2", "store3", "store4", "store5"]) sum += (await admin(id, "/admin/status").catch(() => undefined))?.body.stats.movedBytes ?? 0;
+  return sum;
 }
 
 for (const experiment of names.split(",")) {
@@ -79,7 +76,6 @@ for (const experiment of names.split(",")) {
   if (!runs) throw new Error(`unknown experiment ${experiment}`);
   await mkdir(`${dir}/${experiment}`, { recursive: true });
   let fresh = false;
-  const results: { run: string; variant: string; r: any }[] = [];
   for (const run of runs) {
     for (let rep = 0; rep < Number(repetitions); rep++) {
       for (let i = 0; i < run.variants.length; i++) {
@@ -97,27 +93,13 @@ for (const experiment of names.split(",")) {
           const args = ["scripts/load.ts", "--sessions", String(run.sessions), "--seconds", String(run.seconds), "--speed", String(run.speed ?? 0), "--label", variant, "--out", file];
           await exec(process.execPath, run.faults ? [...args, "--faults", run.faults] : args, { env: process.env, maxBuffer: 1 << 24 });
           const r = JSON.parse(await readFile(file, "utf8"));
-          r.cluster = await clusterStats();
+          r.movedBytes = await movedBytes();
           await writeFile(file, JSON.stringify(r, null, 2) + "\n");
-          if (run.after) await inject(run.after);
         }
         const r = JSON.parse(await readFile(file, "utf8"));
-        results.push({ run: run.name, variant, r });
         console.log(experiment, run.name, variant, `#${rep + 1}`, JSON.stringify(r.commit), `${r.movesPerSecond}/s lost=${r.lost}/${r.acked} stall=${r.longestStall} failed=${r.failedSessions.length}`);
       }
     }
   }
   for (const s of STORES) await clearNetem(s);
-
-  let table = "run       variant  p50  p95  p99  moves/s  resume_p50  stall_ms  lost(per run)  acked  failed\n";
-  for (const run of runs) {
-    for (const v of run.variants) {
-      const rs = results.filter((x) => x.run === run.name && x.variant === v).map((x) => x.r);
-      if (!rs.length) continue;
-      const m = (f: (r: any) => number) => median(rs.map(f)).toFixed(1);
-      table += `${run.name.padEnd(9)} ${v.padEnd(7)} ${m((r) => r.commit.p50)} ${m((r) => r.commit.p95)} ${m((r) => r.commit.p99)} ${m((r) => r.movesPerSecond)} ${m((r) => r.resume.p50 || 0)} ${m((r) => r.longestStall)} ${rs.map((r) => r.lost).join("/")} ${rs.map((r) => r.acked).join("/")} ${rs.map((r) => r.failedSessions.length).join("/")}\n`;
-    }
-  }
-  await writeFile(`${dir}/${experiment}/summary.txt`, table);
-  console.log(table);
 }

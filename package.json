@@ -19,7 +19,6 @@
     "smoke": "node scripts/smoke.ts",
     "bench": "node scripts/bench.ts",
     "load": "node scripts/load.ts",
-    "compare": "node scripts/compare.ts",
     "faults": "node scripts/faults.ts",
     "cluster": "node scripts/cluster.ts"
   },

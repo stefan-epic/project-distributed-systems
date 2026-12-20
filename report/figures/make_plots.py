@@ -1,7 +1,8 @@
 """Draws the MS5 evaluation figures from the results of scripts/experiments.ts.
 
 Run from the report folder:  python3 figures/make_plots.py ../results/aws [output folder]
-Writes figures/load.pdf, slow.pdf, crash.pdf and elastic.pdf (only those whose data exists).
+Writes figures/load.pdf, slow.pdf, crash.pdf and elastic.pdf (only those whose data exists)
+and prints the medians of every run.
 """
 
 import json
@@ -155,5 +156,17 @@ def plot_elastic():
     save(fig, "elastic")
 
 
-for plot in (plot_load, plot_slow, plot_crash, plot_elastic):
+def print_summary():
+    """Medians per run and variant, for the numbers in the text."""
+    print("run, variant: p50 p99 [ms], moves/s, resume p50 [ms], stall [ms], lost per run")
+    for path in sorted(RESULTS.glob("*/*_1.json")):
+        run, variant = path.stem.rsplit("_", 2)[:2]
+        rs = [json.loads(p.read_text()) for p in sorted(path.parent.glob(f"{run}_{variant}_*.json"))]
+        m = lambda f: round(med(rs, f), 1)
+        print(f"{path.parent.name}/{run}, {variant}: {m(lambda r: r['commit']['p50'])} {m(lambda r: r['commit']['p99'])}, "
+              f"{m(lambda r: r['movesPerSecond'])}, {m(lambda r: r['resume']['p50'] or 0)}, {m(lambda r: r['longestStall'])}, "
+              f"{[r['lost'] for r in rs]}")
+
+
+for plot in (plot_load, plot_slow, plot_crash, plot_elastic, print_summary):
     plot()

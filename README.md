@@ -24,7 +24,7 @@ Details: [`report/main.pdf`](report/main.pdf).
 | `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
 | `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
 | `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `experiments.ts` (MS5 experiments), `stack.ts` (local or AWS). |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `experiments.ts` (MS5 experiments), `stack.ts` (local or AWS). |
 | `monitoring/` | Prometheus configuration and Grafana dashboard. |
 | `deploy/aws/` | Terraform deployment for AWS (one instance per service, three availability zones) and `svc.sh`, which controls the container of an instance. |
 | `report/` | LaTeX sources of the report (IEEE template). |
@@ -55,7 +55,6 @@ docker compose --profile monitoring up -d     # Grafana: http://localhost:3000, 
 npm run load -- --sessions 12 --seconds 20    # load generator; checks every acknowledged move in the store
 npm run load -- --sessions 12 --seconds 20 --faults "5 kill store2; 12 start store2"
 npm run faults -- netem store2 40             # 40 ms network delay for store2; "clear store2" removes it
-npm run compare -- results 3                  # all variants under the same conditions, 3 repetitions each (MS4)
 node scripts/experiments.ts results/local load,slow,crash,elastic 3   # MS5 experiments
 python3 report/figures/make_plots.py results/aws report/figures      # plots of the experiments
 

@@ -41,6 +41,14 @@ export async function recreate(services: string[], env: Record<string, string>):
   else await Promise.all(services.map((s) => svc(s, ["recreate", ...Object.entries(env).map(([k, v]) => `${k}=${v}`)])));
 }
 
+// Deletes the data of all store nodes and starts store1-3 as a new cluster; store4/5 run outside the ring
+export async function resetStores(): Promise<void> {
+  if (!hosts) {
+    await compose(["--profile", "scale", "down", "-v"]);
+    await compose(["--profile", "scale", "up", "-d", "--wait"]);
+  } else await Promise.all(["store1", "store2", "store3", "store4", "store5"].map((s) => svc(s, ["reset"])));
+}
+
 export async function execIn(service: string, command: string[]): Promise<void> {
   if (!hosts) await compose(["exec", "-T", service, ...command]);
   else await svc(service, ["exec", ...command]);
