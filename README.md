@@ -101,14 +101,16 @@ The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. Af
 
 ### Still to do for us
 
-**MS4 (07.01.2027)**
-- Read the code and the report on branch `ms4` and tell Tom what should change.
-- Browser test: play one match in two windows with `VARIANT=assisted docker compose up -d`, kill the gateway of the match during the game (`npm run faults -- kill gateway1`) and check that the game continues without lost moves.
-- Copy the report changes to Overleaf and submit `project_ms4_report_<id>.pdf` and `project_ms4_source_<id>.zip` on OLAT.
+**MS4 (07.01.2027): the system must run on AWS by then**
+- Start the AWS Learner Lab, put its credentials into `~/.aws/credentials` and `labsuser.pem` into `deploy/aws`, and deploy the system as described in "Running on AWS".
+- Run the comparison of the variants on AWS from branch `ms4` (`scripts/compare.ts`, see "Running on AWS" there), copy the results home and replace the local numbers and the testbed description in the report with the AWS results.
+- Browser test on AWS: play one match in two windows on `http://<bench>:8000`, kill the gateway of the match during the game (`node scripts/faults.ts kill gateway1` on the bench instance) and check that the game continues without lost moves.
+- Read the code and the report on branch `ms4` and tell Tom what should change; copy the report to Overleaf and submit `project_ms4_report_<id>.pdf` and `project_ms4_source_<id>.zip` on OLAT.
+- `terraform destroy` after every session: the lab budget is limited.
 
 **MS5 (14.01.2027)**
-- Start the AWS Learner Lab, put its credentials into `~/.aws/credentials` and `labsuser.pem` into `deploy/aws`, then run the experiments as described in "Running on AWS" (about 2 h; `terraform destroy` afterwards, the lab budget is limited).
-- Copy the results home and create the plots with `report/figures/make_plots.py`.
+- Run the four experiments on AWS (`scripts/experiments.ts` on branch `ms5`, about 2 h); if possible in the same lab session as the MS4 comparison.
+- Create the plots with `report/figures/make_plots.py`.
 - Fill the red TODOs in the report (round-trip times, results of the four experiments, discussion, conclusions, abstract) and keep it within 8 pages without references.
 - Check the Method section, copy the report to Overleaf and submit on OLAT.
 
