@@ -93,7 +93,27 @@ The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. Af
 | MS2 | 10.12.2026 | Single store node with write-ahead log, gateway with sequence numbers and resume, Docker Compose, automated tests (done) |
 | MS3 | 17.12.2026 | Hash ring, N/R/W replication, read repair, hinted hand-off, join/leave, gateway failover (done) |
 | MS4 | 07.01.2027 | Variant B (client-assisted durability), load generator, fault injection, Prometheus/Grafana, first comparison (done) |
-| MS5 | 14.01.2027 | Experiments, plots, near-final report |
+| MS5 | 14.01.2027 | Experiments on AWS, plots, near-final report |
+| Final | 21.01.2027, 23:59 | Final report, presentation and live demo (talks on 22.01. and 29.01.2027) |
+
+### Still to do for us
+
+**MS4 (07.01.2027)**
+- Read the code and the report on branch `ms4` and tell Tom what should change.
+- Browser test: play one match in two windows with `VARIANT=assisted docker compose up -d`, kill the gateway of the match during the game (`npm run faults -- kill gateway1`) and check that the game continues without lost moves.
+- Copy the report changes to Overleaf and submit `project_ms4_report_<id>.pdf` and `project_ms4_source_<id>.zip` on OLAT.
+
+**MS5 (14.01.2027)**
+- Start the AWS Learner Lab, put its credentials into `~/.aws/credentials` and `labsuser.pem` into `deploy/aws`, then run the experiments as described in "Running on AWS" (about 2 h; `terraform destroy` afterwards, the lab budget is limited).
+- Copy the results home and create the plots with `report/figures/make_plots.py`.
+- Fill the red TODOs in the report (round-trip times, results of the four experiments, discussion, conclusions, abstract) and keep it within 8 pages without references.
+- Check the Method section, copy the report to Overleaf and submit on OLAT.
+
+**Final submission (21.01.2027, 23:59)**
+- Fill the result slides of the presentation with the AWS numbers; every claim must match the report.
+- Decide who presents which part (15 min talk, 5 min Q&A); everyone should be able to explain the two variants and the takeover.
+- Rehearse the live demo on AWS, including the start of the lab and `terraform apply` 30 min before the talk.
+- Build the three submission files and submit them on OLAT.
 
 ## License
 
