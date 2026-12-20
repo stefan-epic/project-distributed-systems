@@ -24,7 +24,8 @@ Details: [`report/main.pdf`](report/main.pdf).
 | `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
 | `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
 | `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `experiments.ts` (MS5 experiments), `stack.ts` (local or AWS). |
+| `presentation/` | Slides of the final presentation (`slides.tex`, LaTeX Beamer, uses the figures in `report/figures`) and the steps of the live demo (`demo.md`). |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave, owner of a session), `experiments.ts` (MS5 experiments), `stack.ts` (local or AWS), `package.sh` (builds the final submission in `dist/`). |
 | `monitoring/` | Prometheus configuration and Grafana dashboard. |
 | `deploy/aws/` | Terraform deployment for AWS (one instance per service, three availability zones) and `svc.sh`, which controls the container of an instance. |
 | `report/` | LaTeX sources of the report (IEEE template). |

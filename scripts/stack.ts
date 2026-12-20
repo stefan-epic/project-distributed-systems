@@ -62,3 +62,9 @@ export async function admin(id: string, path: string, body?: unknown): Promise<{
   });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 }
+
+// First of store1-3 that answers (other than `except`), to send admin requests to while nodes are down
+export async function liveStore(except?: string): Promise<string> {
+  for (const id of ["store1", "store2", "store3"]) if (id !== except && (await admin(id, "/health").catch(() => undefined))) return id;
+  throw new Error("no store node reachable");
+}

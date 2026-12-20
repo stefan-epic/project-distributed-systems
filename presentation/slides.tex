@@ -1,0 +1,183 @@
+% Final presentation (15 min talk + 5 min Q&A). Figures come from report/figures, so slides and
+% report show the same results. Build: latexmk -pdf slides.tex
+\documentclass[aspectratio=169,11pt]{beamer}
+\usetheme{default}
+\usefonttheme{professionalfonts}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\usepackage{amsmath,amssymb}
+\usepackage{algorithmic}
+\usepackage{booktabs}
+\graphicspath{{../report/figures/}}
+\definecolor{varA}{HTML}{257DE0}
+\definecolor{varB}{HTML}{F47230}
+\setbeamercolor{frametitle}{fg=black}
+\setbeamercolor{structure}{fg=varA!80!black}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\fig}[2]{\IfFileExists{../report/figures/#1}{\includegraphics[width=#2]{#1}}{\fbox{\parbox{#2}{\centering\vspace{2cm}#1 (after the AWS runs)\vspace{2cm}}}}}
+
+\title{Never Lose a Move}
+\subtitle{A Partitioned, Replicated Session Store with Client-Assisted Durability\\for Turn-Based Multiplayer Games}
+\author{Dominique Manuel Ciech \and Tom Beier \and Stefan Hasler}
+\institute{PS/UE Distributed Systems 2026 \textperiodcentered{} Problem 2: Partitioned \& Replicated Key-Value Store}
+\date{}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Problem}
+  \begin{itemize}
+    \item Browser Gwent: two players, 10--30 minutes, one small message per move
+    \item Original server keeps everything in memory: a crash ends every match
+    \item Goal: \textbf{no acknowledged move is ever lost}, even when store nodes or gateways crash
+  \end{itemize}
+  \vspace{1em}
+  \textbf{Research question.} Both clients receive every move anyway.\\
+  Can these client copies replace one server-side replica, so that a move is acknowledged
+  after \emph{one} replica without becoming less safe?
+\end{frame}
+
+\begin{frame}{Architecture}
+  \begin{columns}[c]
+    \column{0.45\textwidth}
+    \centering\includegraphics[width=\textwidth]{architecture.pdf}
+    \column{0.52\textwidth}
+    \begin{itemize}
+      \item \textbf{Clients}: game logic, sequence numbers, buffer of unacknowledged moves
+      \item \textbf{Gateways} (stateless): both players of a session on the same gateway (rendezvous hashing); it orders the moves of its sessions
+      \item \textbf{Store} (built from scratch): consistent hashing, 64 virtual nodes, $N=3$, quorums $R/W$ per request, read repair, hinted hand-off, join/leave
+      \item Write-ahead log with group commit; owner epoch fences old gateways
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Design decisions}
+  \small
+  \begin{tabular}{@{}p{0.2\textwidth}p{0.36\textwidth}p{0.38\textwidth}@{}}
+    \toprule
+    & Choice & Why \\
+    \midrule
+    Replication & leaderless quorums (Dynamo) & $W$ per request, which both variants need; Raft always waits for a majority \\
+    Ordering & one gateway per session & sequence numbers without consensus \\
+    Protocols & WebSocket (client), HTTP/JSON (store) & push to the opponent; store requests are easy to debug and test \\
+    Storage & own in-memory engine + WAL & the log append with fencing is one atomic step \\
+    Deployment & Docker Compose, Terraform on AWS & same images locally and on 8 EC2 instances in 3 zones \\
+    Faults & \texttt{docker kill}, \texttt{tc netem} & real crashes and real network delay \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Two variants}
+  \begin{columns}[t]
+    \column{0.48\textwidth}
+    \textcolor{varA}{\textbf{A: strict quorum}}
+    \begin{itemize}
+      \item ack after $W$ replicas ($W=2$; references $W=1$, $W=3$)
+      \item $R+W>N$: every read sees every acknowledged move
+    \end{itemize}
+    \column{0.48\textwidth}
+    \textcolor{varB}{\textbf{B: client-assisted durability}}
+    \begin{itemize}
+      \item ack after \textbf{1} replica; second replica in the background
+      \item clients buffer the move until \texttt{dack} (two replicas have it)
+      \item gateway decisions (coin toss, redraw) still need $W=2$
+    \end{itemize}
+  \end{columns}
+  \vspace{1em}
+  Invariant of B for every acknowledged move $m$ ($S$: replicas, $C$: buffering clients, $g$: gateway alive):
+  \[ |S(m)|\ge 2 \;\lor\; \bigl(|S(m)|\ge 1 \land (C(m)\neq\emptyset \lor g(m))\bigr) \]
+  Lost only if the one replica, the gateway \emph{and} both buffers fail before the second replica.\\
+  Commit latency: $t_{(W)}$ in A, $t_{(1)}$ in B (answer times of the three replicas, sorted).
+\end{frame}
+
+\begin{frame}{Takeover after a gateway crash (Variant B)}
+  \begin{algorithmic}[1]
+    \STATE raise the owner epoch of $s$ and fence its log
+    \STATE $L \leftarrow$ log of $s$, read with $R=2$
+    \STATE \texttt{sync} to both clients $\rightarrow$ buffers $B_1, B_2$, last \texttt{dack} $d_1, d_2$
+    \FOR{each $e \in B_1 \cup B_2$ not in $L$}
+    \STATE put $e$ into $L$ at its sequence number
+    \ENDFOR
+    \STATE append every entry after $\max(d_1, d_2)$ again with $W=2$
+    \STATE send each client what it has not seen; the match continues
+  \end{algorithmic}
+\end{frame}
+
+\begin{frame}{Deployment on AWS}
+  \begin{itemize}
+    \item Terraform, AWS Academy Learner Lab, \texttt{us-east-1}
+    \item store1/2/3 in zones a/b/c, store4/5 as spare nodes, gateway1/2 with elastic IPs
+    \item bench instance: load generator, Prometheus, Grafana, game client
+    \item every instance builds the same Docker image as Docker Compose; fixed private IPs instead of DNS
+    \item round trip between zones: \todo{RTT from rtt.sh}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Live demo}
+  \begin{enumerate}
+    \item two players start a match in the browser; background load of 12 matches in Grafana
+    \item \textbf{fault recovery:} kill store1 and the gateway of the match\\
+      $\rightarrow$ the players are moved to the other gateway, no move is lost
+    \item \textbf{scaling:} store4 joins the ring $\rightarrow$ keys move, the match goes on
+  \end{enumerate}
+\end{frame}
+
+\begin{frame}{Evaluation setup}
+  \begin{itemize}
+    \item load generator plays many matches with the browser's session layer, 2 players each
+    \item variants: A with $W=1,2,3$ and B; 3 repetitions each, order rotated
+    \item metrics: commit latency p50/p99, moves/s, lost acknowledged moves, longest stall
+  \end{itemize}
+  \vspace{0.5em}
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Experiment & Setup \\
+    \midrule
+    1 Load & 6--96 concurrent matches \\
+    2 Slow replicas & 0--80\,ms delay on two of three store nodes \\
+    3 Crashes & store node + gateway; with page reloads; two store nodes down \\
+    4 Elasticity & store4 joins, store5 joins and leaves under load \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Experiments 1 and 2: load and slow replicas}
+  \centering
+  \fig{load.pdf}{0.46\textwidth}\hfill\fig{slow.pdf}{0.46\textwidth}\\[0.5em]
+  \todo{one sentence per plot}
+\end{frame}
+
+\begin{frame}{Experiment 3: crashes}
+  \centering
+  \fig{crash.pdf}{0.8\textwidth}\\[0.5em]
+  \todo{lost moves per variant; stall when two store nodes are down}
+\end{frame}
+
+\begin{frame}{Experiment 4: elasticity}
+  \centering
+  \fig{elastic.pdf}{0.7\textwidth}\\[0.5em]
+  \todo{availability while nodes join and leave, keys moved}
+\end{frame}
+
+\begin{frame}{Conclusions}
+  \begin{itemize}
+    \item \todo{when B is as safe as A with $W=2$ and how much latency it saves}
+    \item \todo{where B is worse: correlated failure, gateway decisions}
+    \item limits: two players per session, a reload ends the session for that player
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Backup: why not Raft?}
+  \begin{itemize}
+    \item Raft sends every write through a leader and commits after a majority
+    \item it cannot express ``acknowledge after one replica'', which Variant B needs
+    \item a leader failure stops all writes until an election
+    \item we need no consensus: one gateway orders each session, the owner epoch plays the role of Raft's term
+  \end{itemize}
+\end{frame}
+
+\end{document}

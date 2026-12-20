@@ -6,7 +6,7 @@
 //   node scripts/faults.ts clear store2                 remove the delays
 //   node scripts/faults.ts join store4 | leave store4   add a running node to the ring / remove it
 import { pathToFileURL } from "node:url";
-import { admin, control, execIn, internalStoreUrl } from "./stack.ts";
+import { admin, control, execIn, internalStoreUrl, liveStore } from "./stack.ts";
 
 export async function netem(service: string, delayMs: number): Promise<void> {
   await execIn(service, ["tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", `${delayMs}ms`]);
@@ -21,9 +21,9 @@ export async function clearNetem(service: string): Promise<void> {
   await execIn(service, ["tc", "qdisc", "del", "dev", "eth0", "root"]).catch(() => {});
 }
 
-// join and leave are run by store1 (a leaving store1 by store2)
+// join and leave are run by a store node that is up (not by the leaving node)
 export async function membership(action: "join" | "leave", id: string): Promise<void> {
-  const r = await admin(action === "leave" && id === "store1" ? "store2" : "store1", `/admin/${action}`, action === "join" ? { id, url: internalStoreUrl(id) } : { id });
+  const r = await admin(await liveStore(id), `/admin/${action}`, action === "join" ? { id, url: internalStoreUrl(id) } : { id });
   if (r.status !== 200) throw new Error(`${action} ${id}: ${r.status} ${JSON.stringify(r.body)}`);
 }
 
