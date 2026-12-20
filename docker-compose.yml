@@ -8,7 +8,9 @@
 #   VARIANT=assisted docker compose up -d           gateways with Variant B (default: strict, A)
 #   docker compose --profile monitoring up -d       Grafana on http://localhost:3000
 #   docker compose --profile "*" down -v            stop everything and delete the data
+# one image for all store nodes and one for both gateways, so that store4/5 cannot run older code
 x-store: &store
+  image: nlam-store
   build: { context: ., dockerfile: store/Dockerfile }
   # for network delays with tc netem (scripts/faults.ts)
   cap_add: [NET_ADMIN]
@@ -19,6 +21,7 @@ x-store: &store
     SEEDS: store1=http://store1:7000,store2=http://store2:7000,store3=http://store3:7000
 
 x-gateway: &gateway
+  image: nlam-gateway
   build: { context: ., dockerfile: gateway/Dockerfile }
   depends_on:
     store1: { condition: service_healthy }
