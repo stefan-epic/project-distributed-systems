@@ -7,6 +7,7 @@
 \usepackage{textcomp}
 \usepackage{xcolor}
 \usepackage{url}
+\usepackage{array}
 
 \makeatletter
 \newcommand*\titleheader[1]{\gdef\@titleheader{#1}}
@@ -106,7 +107,7 @@ Our contributions are:
 
 Section~\ref{sec:related} discusses related work.
 Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
-Section~\ref{sec:impl} describes the implementation of the store cluster, the gateways, the client session layer and both variants (MS4), and Section~\ref{sec:eval} the evaluation setup with a first comparison.
+Section~\ref{sec:impl} describes the implementation of the store cluster, the gateways, the client session layer and both variants (MS4) and the reasons for the main technology choices, and Section~\ref{sec:eval} the evaluation setup with a first comparison.
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=0.62\columnwidth]{figures/architecture.pdf}}
@@ -269,6 +270,29 @@ This relates to the PACELC model: even without network partitions, stronger cons
 % - Grounding rule: Reflect the exact structure, libraries, and dependencies present in the project repository.
 All components are written in TypeScript and run on Node.js~24, which executes TypeScript directly; the only runtime dependency is the WebSocket library \texttt{ws}\footnote{Repository: \url{https://github.com/stefan-epic/project-distributed-systems}}.
 Store, gateway and client share the message and data types. The variant and $W$ are set when a gateway starts; the store and the client are the same for both.
+Table~\ref{tab:decisions} lists the main technology choices, the reason for each and the alternative we did not take.
+
+\begin{table*}[t]
+\caption{Design decisions}
+\label{tab:decisions}
+\centering
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.12\textwidth}>{\raggedright\arraybackslash}p{0.18\textwidth}p{0.62\textwidth}}
+\hline
+Decision & Choice & Reason (and rejected alternative) \\
+\hline
+Language & TypeScript on Node.js~24 & The original server is Node.js, so the gateway is a port and not a rewrite, and store, gateway, client and load generator share one language and the same types. Kotlin or Go would have meant a second runtime and porting the protocol code. \\
+Protocols & WebSocket/JSON, HTTP/JSON & The game already speaks JSON over WebSockets. With moves of about 100\,bytes, \texttt{fsync} and network round trips dominate the latency, so a binary RPC framework such as gRPC would add code generation without a measurable gain. A streamed HTTP answer is enough for the two-stage append of Variant~B. \\
+Storage engine & In-memory map with own write-ahead log & The task requires building the store, and move logs are append-only, so a log with group commit is the natural format. An embedded engine such as RocksDB would replace the component we study. \\
+Partitioning & Consistent hashing, 64 virtual nodes & A join or leave moves only the keys of the affected ring segments; with hashing modulo the node count almost every key would move. Virtual nodes spread the load evenly~\cite{decandia2007dynamo}. \\
+Replication & Leaderless quorums (Dynamo style) & $W$ can be chosen per request, which both variants need. Raft sends every write through a leader and always waits for a majority, so it cannot express an acknowledgement after one replica, and a leader failure stops all writes until an election. \\
+Gateway assignment & Rendezvous hashing over a static list & Every gateway computes the owner of a session itself, without a coordination service. ZooKeeper (as in Exercise~5) would be one more component that has to stay available, for only two gateways. \\
+Deployment & Docker Compose; Terraform with one EC2 instance per service & The same images run locally and on AWS. Terraform builds and removes the whole cluster with one command, as in Exercises~1 and~5. ECS or Kubernetes would add an orchestrator and much more configuration without a benefit for a fixed set of eight containers. \\
+Fault injection & \texttt{SIGKILL}, \texttt{tc netem} & A killed container is a real fail-stop crash, and \texttt{netem} delays packets in the kernel, so the code under test is not changed. \\
+Observability & Prometheus, Grafana & The services only serve counters in a text format, without a client library; Prometheus collects them every second, and Grafana shows them live during the demo. \\
+\hline
+\end{tabular}
+\end{table*}
 
 \textbf{Local storage.} A store node keeps all keys and logs in memory. Every write is first checked (version, epoch, sequence number) and applied to memory in one synchronous step, so concurrent requests cannot interleave on Node's single thread. It is then appended to a write-ahead log (one JSON record per line), and the request is answered only after \texttt{fsync}. Writes that arrive while a flush is running are collected and written with one \texttt{fsync} (group commit). After a crash the node replays the log; an incomplete last line is cut off. If the log cannot be written, the node stops instead of serving data that is not on disk.
 
@@ -282,7 +306,9 @@ Store, gateway and client share the message and data types. The variant and $W$ 
 
 \textbf{Client.} The game code is unchanged. The session layer replaces the browser's WebSocket by an object with the same interface that reconnects without limit, wraps game messages into \texttt{move(cid, msg)}, keeps them until they are acknowledged, and resumes the session after a reconnect. The original client stopped receiving messages after any reconnect, because the game's message handlers stayed attached to the closed socket. The client knows the list of gateways, follows redirects, and tries the next gateway when the connection is lost or is not established within 2\,s. In Variant~B it also holds the buffer. A move that is restored under a new sequence number is recognised by its sender and \texttt{cid} and is not shown twice. A page reload still ends the session for that player, since the game state exists only in the page; acknowledged moves stay in the store.
 
-\textbf{Deployment and tests.} Docker Compose starts three store nodes (each with its write-ahead log on a volume; two more can join), two gateways, and a web server for the client. 57 automated tests start real store and gateway instances. Besides ordering, duplicates, resume, crashes and fencing on one node, they cover concurrent compare-and-set on a cluster, a dead coordinator, hinted hand-off, read repair, slow replicas, fencing with a lagging replica, joins under write load, leaves, redirects, and gateway and store crashes during a game. For Variant~B, the tests let the gateway and the only replica of a move crash together and check that the move returns from both buffers or from one, and that it is lost when both buffers are gone; the same crash with $W=1$ in Variant~A loses it. A smoke test against the Compose stack kills a store node and the gateway that owns the session, lets a fourth store node join while moves go on, and checks after each step that every acknowledged move is in the log.
+\textbf{Deployment.} Docker Compose starts three store nodes (each with its write-ahead log on a volume; two more can join), two gateways, and a web server for the client. On AWS, Terraform starts one EC2 instance for each of these services, with the store nodes in three availability zones, and a further instance for the load generator and the monitoring. Every instance builds the same Docker image from the source, which Terraform uploads to S3. The instances have fixed private addresses, so the configuration contains no host names: AWS has no equivalent of Docker's internal DNS, and our asynchronous DNS client does not read \texttt{/etc/hosts}. The experiment scripts are the same in both environments; on AWS they control the containers over ssh instead of through Docker Compose.
+
+\textbf{Tests.} 57 automated tests start real store and gateway instances. Besides ordering, duplicates, resume, crashes and fencing on one node, they cover concurrent compare-and-set on a cluster, a dead coordinator, hinted hand-off, read repair, slow replicas, fencing with a lagging replica, joins under write load, leaves, redirects, and gateway and store crashes during a game. For Variant~B, the tests let the gateway and the only replica of a move crash together and check that the move returns from both buffers or from one, and that it is lost when both buffers are gone; the same crash with $W=1$ in Variant~A loses it. A smoke test against the Compose stack kills a store node and the gateway that owns the session, lets a fourth store node join while moves go on, and checks after each step that every acknowledged move is in the log.
 
 \textbf{Observability.} Gateways and store nodes serve metrics in the Prometheus format. Grafana shows the availability of every process, throughput, commit latency, the time until two replicas have a move, the number of moves on one replica, recovery events and restored entries, hints, and CPU use.
 
@@ -308,7 +334,7 @@ Store, gateway and client share the message and data types. The variant and $W$ 
     \item \textbf{Elasticity:} grow the store cluster from three to five nodes and shrink it again under load; measure moved keys, throughput and latency during redistribution.
 \end{enumerate}
 
-\textbf{Testbed.} All containers run with Docker Compose on one machine (Intel Core i5-13600K, 14 cores, 32\,GB RAM, Windows~11, Docker Desktop~29.4 with WSL\,2). Delay is added with \texttt{tc netem} to all outgoing packets of a node, or inside the store to the requests between store nodes only. Crashes are \texttt{SIGKILL}s of the containers.
+\textbf{Testbed.} The measurements of this milestone ran with Docker Compose on one machine (Intel Core i5-13600K, 14 cores, 32\,GB RAM, Windows~11, Docker Desktop~29.4 with WSL\,2). Delay is added with \texttt{tc netem} to all outgoing packets of a node, or inside the store to the requests between store nodes only. Crashes are \texttt{SIGKILL}s of the containers. The experiments of MS5 will run on the AWS deployment described in Section~\ref{sec:impl}, with the store nodes in three availability zones, so that crashes are independent and the network delay between replicas is real.
 
 \textbf{Baseline measurement (MS2).} One store node with \texttt{fsync} on every flush and one gateway. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged, without think time. Commit latency is the time from sending a move until its acknowledgement, that is, until it is stored in the log. Table~\ref{tab:ms2} shows the median of three runs. The time until the opponent receives the move was at most 0.2\,ms longer than the commit latency. They show the cost of one \texttt{fsync} without replication. Table~\ref{tab:ms4} uses a different load generator and is not directly comparable.
 

@@ -24,8 +24,9 @@ Details: [`report/main.pdf`](report/main.pdf).
 | `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
 | `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
 | `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `trace.ts` (export a match), `bench.ts` (commit latency), `cluster.ts` (status, join, leave). |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `trace.ts` (export a match), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `stack.ts` (local or AWS). |
 | `monitoring/` | Prometheus configuration and Grafana dashboard. |
+| `deploy/aws/` | Terraform deployment for AWS (one instance per service, three availability zones) and `svc.sh`, which controls the container of an instance. |
 | `report/` | LaTeX sources of the report (IEEE template). |
 
 ## Running
@@ -61,6 +62,30 @@ docker compose --profile "*" down -v          # stop and delete all store data
 ```
 
 Without Docker: `npm run store` and `npm run gateway` in two terminals (one store node, one gateway), then open `client/index.html`.
+
+## Running on AWS
+
+`deploy/aws/` deploys the system to the AWS Academy Learner Lab (`us-east-1`) with Terraform: one EC2 instance per store node (store1-3 in the zones a, b and c, store4/5 as spare nodes) and per gateway, plus a bench instance for the load generator, Prometheus, Grafana and the client. Every instance builds the same Docker images as Docker Compose from the source, which Terraform uploads to an S3 bucket. The scripts run unchanged on the bench instance; there they read the addresses from `hosts.json` (`HOSTS_FILE`) and control the containers with `deploy/aws/svc.sh` over ssh instead of `docker compose`.
+
+Requirements: Terraform, the Learner Lab started and its AWS credentials in `~/.aws/credentials`, and the lab key `labsuser.pem`.
+
+```sh
+cd deploy/aws
+terraform init
+terraform apply                       # ~2 min, then ~5 min until all instances have built their images
+ssh -i labsuser.pem ec2-user@<bench>  # command in the output "bench"
+cd nlam
+bash deploy/aws/hosts.sh ready        # waits until every instance is ready
+node scripts/cluster.ts status
+bash deploy/aws/hosts.sh rtt          # round-trip times between the zones (for the report)
+nohup node scripts/compare.ts results/aws 3 > compare.log 2>&1 &   # comparison of the variants (MS4)
+tail -f compare.log               # Ctrl+C ends only the tail; the comparison goes on without the ssh session
+exit
+scp -r -i labsuser.pem ec2-user@<bench>:nlam/results/aws ../../results/   # copy the results home
+terraform destroy
+```
+
+The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. After changing the code, `terraform apply` uploads the new source and `bash deploy/aws/hosts.sh rebuild` on the bench instance rebuilds all services. `allowed_cidr` (default `0.0.0.0/0`) restricts who can reach the game, Grafana and ssh. When the lab session ends, AWS stops the instances; after the next start only the bench instance has a new public address.
 
 ## Milestones
 
