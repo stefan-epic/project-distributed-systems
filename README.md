@@ -24,7 +24,7 @@ Details: [`report/main.pdf`](report/main.pdf).
 | `store/` | Key-value store node: in-memory engine with compare-and-set and epoch fencing, write-ahead log with group commit (`engine.ts`, `wal.ts`); consistent-hashing ring (`ring.ts`), membership and failure detector (`membership.ts`), coordinator with N/R/W replication, read repair, hinted hand-off, join/leave (`cluster.ts`); HTTP/JSON API (`http.ts`). |
 | `gateway/` | Stateless WebSocket gateway (port of the original `server.js`): move log with gap-free sequence numbers, ack, resume, session takeover; several gateways share the sessions by rendezvous hashing and redirect clients. |
 | `client/` | Browser game. `transport.js` (new) and `session.js` form the session layer (gateway list, redirect, resume); the game logic (`gwent.js`) is unchanged. |
-| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `stack.ts` (local or AWS). |
+| `scripts/` | `smoke.ts` (end-to-end check against Docker Compose), `load.ts` (load generator), `compare.ts` (comparison of the variants), `faults.ts` (crashes, network delay), `bench.ts` (commit latency), `cluster.ts` (status, join, leave), `experiments.ts` (MS5 experiments), `stack.ts` (local or AWS). |
 | `monitoring/` | Prometheus configuration and Grafana dashboard. |
 | `deploy/aws/` | Terraform deployment for AWS (one instance per service, three availability zones) and `svc.sh`, which controls the container of an instance. |
 | `report/` | LaTeX sources of the report (IEEE template). |
@@ -55,7 +55,9 @@ docker compose --profile monitoring up -d     # Grafana: http://localhost:3000, 
 npm run load -- --sessions 12 --seconds 20    # load generator; checks every acknowledged move in the store
 npm run load -- --sessions 12 --seconds 20 --faults "5 kill store2; 12 start store2"
 npm run faults -- netem store2 40             # 40 ms network delay for store2; "clear store2" removes it
-npm run compare -- results 3                  # all variants under the same conditions, 3 repetitions each
+npm run compare -- results 3                  # all variants under the same conditions, 3 repetitions each (MS4)
+node scripts/experiments.ts results/local load,slow,crash,elastic 3   # MS5 experiments
+python3 report/figures/make_plots.py results/aws report/figures      # plots of the experiments
 
 docker compose --profile "*" down -v          # stop and delete all store data
 ```
@@ -76,14 +78,15 @@ ssh -i labsuser.pem ec2-user@<bench>  # command in the output "bench"
 cd nlam
 bash deploy/aws/hosts.sh              # waits until every instance is ready
 node scripts/cluster.ts status
-nohup node scripts/compare.ts results/aws 3 > compare.log 2>&1 &   # comparison of the variants (MS4)
-tail -f compare.log               # Ctrl+C ends only the tail; the comparison goes on without the ssh session
+bash deploy/aws/rtt.sh                # round-trip times between the zones (for the report)
+nohup node scripts/experiments.ts results/aws load,slow,crash,elastic 3 > experiments.log 2>&1 &   # MS5, about 2 h
+tail -f experiments.log               # Ctrl+C ends only the tail; the experiments go on without the ssh session
 exit
 scp -r -i labsuser.pem ec2-user@<bench>:nlam/results/aws ../../results/   # copy the results home
 terraform destroy
 ```
 
-The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. After changing the code, `terraform destroy` and `terraform apply` build everything again. When the lab session ends, AWS stops the instances; after the next start only the bench instance has a new public address.
+The game runs on `http://<bench>:8000` (output `game`), Grafana on port 3000. After changing the code, `terraform destroy` and `terraform apply` build everything again. When the lab session ends, AWS stops the instances; after the next start the experiments script continues where it stopped (results that exist are kept), only the bench instance has a new public address.
 
 ## Milestones
 

@@ -8,6 +8,7 @@
 \usepackage{xcolor}
 \usepackage{url}
 \usepackage{array}
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 
 \makeatletter
 \newcommand*\titleheader[1]{\gdef\@titleheader{#1}}
@@ -107,7 +108,7 @@ Our contributions are:
 
 Section~\ref{sec:related} discusses related work.
 Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
-Section~\ref{sec:impl} describes the implementation of the store cluster, the gateways, the client session layer and both variants (MS4) and the reasons for the main technology choices, and Section~\ref{sec:eval} the evaluation setup with a first comparison.
+Section~\ref{sec:impl} describes the implementation and the reasons for the main technology choices, Section~\ref{sec:eval} the evaluation setup on AWS, and Section~\ref{sec:results} four experiments.
 
 \begin{figure}[htbp]
 \centerline{\includegraphics[width=0.62\columnwidth]{figures/architecture.pdf}}
@@ -322,24 +323,18 @@ Observability & Prometheus, Grafana & The services only serve counters in a text
 % - Infrastructure: Specify CPU, RAM, OS, network topology, containerization/orchestration (e.g., Docker, Kubernetes, bare-metal cluster), and fault/network injection tools (e.g., tc/netem, container kills).
 % - Parameters: List cluster sizes, replication factors, request rates, read/write ratios, payload sizes, and number of repetitions per experiment.
 
-\textbf{Workload.} A Node.js load generator plays many concurrent sessions with two synthetic players each, using the session layer of the browser client. It replays a synthetic trace of 42 messages with think times (deck choice, redraw, three rounds) with the message types of the game. The gateway interprets only two game messages (start of the game and end of the initial redraw) and relays all others unchanged, so the synthetic players do not need a game AI. Think times are scaled down or left out to reach high request rates. A player sends the next message once the previous one is acknowledged and has reached the opponent. The sessions are spread evenly over the gateways and the coordinators of their logs, because a request to a node that is not the coordinator needs one more hop. At the end, the load generator looks up every acknowledged move in the store.
+\textbf{Testbed.} All experiments run on AWS (Learner Lab, region \texttt{us-east-1}). Each store node and each gateway runs on its own \texttt{t3.medium} instance (2 vCPUs, 4\,GB RAM, Amazon Linux 2023, Docker, write-ahead log on a gp3 EBS volume). store1, store2 and store3 are in the availability zones a, b and c, so every move crosses at least one zone boundary; store4 and store5 (zones a and b) are only used in Experiment~4. The gateways are in the zones a and b, the load generator runs on a \texttt{t3.large} instance in zone c. The round-trip time between the zones is \todo{measure (ping between the instances)}. We chose separate availability zones instead of one machine because the zones are separate data centres: the replicas fail independently and the network delay between them is real. During development, the same setup runs with Docker Compose on one machine.
 
-\textbf{Metrics.} Move commit latency (p50, p95, p99), throughput in moves per second, number of lost acknowledged moves, stale reads on resume, time to resume after a crash, and the amount of data moved and the latency during redistribution.
+\textbf{Workload.} A Node.js load generator plays many concurrent sessions with two synthetic players each, using the session layer of the browser client. It replays a synthetic trace of 42 messages (deck choice, redraw, three rounds) with the message types of the game. The gateway interprets only two game messages (start of the game and end of the initial redraw) and relays all others unchanged, so the synthetic players do not need a game AI. The experiments use no think time, to reach high request rates, so only the message types and sizes of the trace matter. A player sends the next message once the previous one is acknowledged and has reached the opponent. The sessions are spread evenly over the gateways and the coordinators of their logs, because a request to a node that is not the coordinator needs one more hop. At the end, the load generator looks up every acknowledged move in the store.
 
-\textbf{Planned experiments (MS5).}
-\begin{enumerate}
-    \item \textbf{Latency and throughput:} increase the number of concurrent sessions and compare Variant A with $W=1$, $W=2$ and $W=3$ against Variant B.
-    \item \textbf{Slow replicas:} add 10--80\,ms of delay to one or two store nodes with \texttt{netem}. We expect the tail latency of Variant B to grow less than that of Variant A.
-    \item \textbf{Crashes:} kill store nodes and gateways under load, including the correlated case of a replica crash combined with client reloads; count lost moves and measure resume time.
-    \item \textbf{Elasticity:} grow the store cluster from three to five nodes and shrink it again under load; measure moved keys, throughput and latency during redistribution.
-\end{enumerate}
+\textbf{Configuration.} We compare Variant~A with $W=1$, $2$ and $3$ and Variant~B, always with $N=3$. Each experiment starts with empty store nodes. Every run lasts 15\,s (longer for the fault and elasticity runs) and the first 2\,s are not measured. Every configuration is repeated three times; the order of the variants changes with every repetition, and we report the median of the runs. Delay is added with \texttt{tc netem} to all outgoing packets of a node, or inside the store to the requests between store nodes only. Crashes are \texttt{SIGKILL}s of the containers.
 
-\textbf{Testbed.} The measurements of this milestone ran with Docker Compose on one machine (Intel Core i5-13600K, 14 cores, 32\,GB RAM, Windows~11, Docker Desktop~29.4 with WSL\,2). Delay is added with \texttt{tc netem} to all outgoing packets of a node, or inside the store to the requests between store nodes only. Crashes are \texttt{SIGKILL}s of the containers. The experiments of MS5 will run on the AWS deployment described in Section~\ref{sec:impl}, with the store nodes in three availability zones, so that crashes are independent and the network delay between replicas is real.
+\textbf{Metrics.} Move commit latency (p50, p95, p99), throughput in moves per second, number of lost acknowledged moves, time to resume after a crash, the longest time without an acknowledged move (stall), and the amount of data moved during redistribution.
 
-\textbf{Baseline measurement (MS2).} One store node with \texttt{fsync} on every flush and one gateway. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged, without think time. Commit latency is the time from sending a move until its acknowledgement, that is, until it is stored in the log. Table~\ref{tab:ms2} shows the median of three runs. The time until the opponent receives the move was at most 0.2\,ms longer than the commit latency. They show the cost of one \texttt{fsync} without replication. Table~\ref{tab:ms4} uses a different load generator and is not directly comparable.
+\textbf{Baseline measurement (MS2).} One store node with \texttt{fsync} on every flush and one gateway, run locally. Each session has two players; one player sends 100--500 moves of about 100\,bytes, each after the previous one was acknowledged. Table~\ref{tab:ms2} shows the median of three runs: the cost of one \texttt{fsync} without replication.
 
 \begin{table}[htbp]
-\caption{Commit latency with one store node (median of 3 runs)}
+\caption{Commit latency with one local store node (median of 3 runs)}
 \label{tab:ms2}
 \centering
 \begin{tabular}{rrrrr}
@@ -353,56 +348,54 @@ Sessions & p50 [ms] & p95 [ms] & p99 [ms] & Moves/s \\
 \end{tabular}
 \end{table}
 
-\textbf{Node join (MS3).} A fourth node joined a cluster with 1200 keys; 895 keys (0.4\,MB) were copied in 1.6\,s. Afterwards every node held about three quarters of the keys, as expected for three replicas on four nodes, and all keys could be read with $R=3$.
+\section{Evaluation Results}\label{sec:results}
 
-\textbf{First comparison (MS4).} Three store nodes, two gateways, no think time. Table~\ref{tab:ms4} shows the median of three runs of 14--17\,s, without the first 2\,s; the order of the variants changed with every repetition. Without network delay, the variants differ by less than 3\,ms at p50, and with 48 sessions Variant~B has the lowest throughput. With delay, Variant~B is as fast as $W=1$: with 10\,ms on every node, p99 falls from 58 to 39\,ms compared with $W=2$, and with 40\,ms on two of three nodes from 90 to 51\,ms.
-In the crash runs, only the requests between store nodes are delayed (40\,ms), and one store node and one gateway are killed together after 6\,s. The store node stays down until the log is checked. With $W=1$, 14, 14 and 10 acknowledged moves were lost in the three runs (of about 30\,000 each); $W=2$ and Variant~B lost none. The median time until a player had resumed was between 1.8 and 2.0\,s in all variants. $W=3$ is left out because it cannot store moves with two nodes.
-In one further run per variant, two of three store nodes failed for about 10\,s in the middle of 12 matches. With $W=2$ the matches stood still until the nodes were back; with Variant~B they went on with the remaining node after at most 4.5\,s. New matches cannot start in this time, because session data needs two replicas.
+\subsection{Experiment 1: Latency and Throughput under Load}
+\textbf{Overview.} We test whether Variant~B lowers the commit latency without added delay and how far each variant scales. The number of concurrent matches grows from 6 to 96 on three store nodes and two gateways. \todo{result in one sentence.}
 
-\begin{table}[htbp]
-\caption{Commit latency of the variants (median of 3 runs)}
-\label{tab:ms4}
-\centering
-\begin{tabular}{llrrrr}
-\hline
-Delay, sessions & Variant & p50 & p95 & p99 & Moves/s \\
- & & [ms] & [ms] & [ms] & \\
-\hline
-No delay, 12 & A, $W=1$ & 5.6 & 9.9 & 13.6 & 1764 \\
- & A, $W=2$ & 6.2 & 10.4 & 13.9 & 1637 \\
- & A, $W=3$ & 6.9 & 11.8 & 15.1 & 1486 \\
- & B & 6.0 & 10.5 & 15.0 & 1651 \\
-\hline
-No delay, 48 & A, $W=1$ & 13.7 & 23.5 & 29.8 & 2888 \\
- & A, $W=2$ & 14.6 & 23.9 & 30.7 & 2802 \\
- & A, $W=3$ & 16.1 & 26.2 & 33.8 & 2691 \\
- & B & 16.2 & 25.4 & 32.4 & 2508 \\
-\hline
-10\,ms, all, 12 & A, $W=1$ & 33.2 & 36.2 & 38.9 & 433 \\
- & A, $W=2$ & 53.6 & 55.9 & 58.3 & 240 \\
- & A, $W=3$ & 54.2 & 57.3 & 59.9 & 236 \\
- & B & 33.4 & 36.6 & 38.9 & 431 \\
-\hline
-40\,ms, two, 12 & A, $W=1$ & 44.1 & 47.8 & 50.7 & 600 \\
- & A, $W=2$ & 83.8 & 87.3 & 90.0 & 167 \\
- & A, $W=3$ & 124.1 & 127.5 & 129.8 & 140 \\
- & B & 44.3 & 47.7 & 51.4 & 604 \\
-\hline
-Crash, 30 & A, $W=1$ & 7.3 & 15.3 & 22.6 & 2018 \\
- & A, $W=2$ & 44.8 & 48.7 & 55.0 & 543 \\
- & B & 8.3 & 17.6 & 26.6 & 1889 \\
-\hline
-\end{tabular}
-\end{table}
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=0.62\columnwidth]{figures/load.pdf}}
+\caption{p99 commit latency over throughput for 6, 12, 24, 48 and 96 matches (median of 3 runs).}
+\label{fig:load}
+\end{figure}
 
-\section{Evaluation Results}
-% WRITING & DRAFTING GUIDELINES (Target: ~1.5 to 2 pages):
-% - Organize by research question or experiment goal, explicitly comparing your researched component variants (e.g., Baseline vs. Variant A vs. Variant B across throughput, tail latency, and fault recovery).
-% - Follow a consistent pattern for each experiment:
-%   1. Objective & Hypothesis: Which component behavior or trade-off is tested, and what is expected?
-%   2. Execution: Which parameters vary and which remain fixed?
-%   3. Analysis: Interpret the plotted numbers—explain *why* bottlenecks, inflection points, or trade-offs occur rather than merely reading numbers off the graph.
-% - Visuals & Sizing: Keep plots compact (width=0.55\columnwidth to 0.65\columnwidth, trimmed margins) so they occupy minimal page space, while enforcing VERY LARGE font sizes (14pt–18pt) for axis titles, tick labels, and legends. Report percentiles (p50, p95, p99) and error bars where applicable.
+\todo{Analysis after the AWS runs.} We expect the variants to differ by about one round trip between two zones at low load, because $W=1$ and Variant~B wait for the fastest replica and $W=2$ for the second fastest. At high load, the additional \texttt{dack} messages of Variant~B may cost throughput, as in the local MS4 runs.
+
+\subsection{Experiment 2: Slow Replicas}
+\textbf{Overview.} We test how the commit latency reacts when replicas are slow, as with replicas in distant regions. We add 0 to 80\,ms of delay with \texttt{netem} to two of the three store nodes, with 12 matches. \todo{result in one sentence.}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=0.62\columnwidth]{figures/slow.pdf}}
+\caption{p99 commit latency over the delay added to store2 and store3 (12 matches, median of 3 runs).}
+\label{fig:slow}
+\end{figure}
+
+\todo{Analysis after the AWS runs.} With two slow nodes, $W=2$ always waits for one of them, while $W=1$ and Variant~B can be acknowledged by the fast node.
+
+\subsection{Experiment 3: Crashes and Correlated Failures}
+\textbf{Overview.} We test whether Variant~B loses acknowledged moves when a store node and a gateway crash together, and when in addition all players reload their pages, which is the failure that Variant~B cannot mask. Store1 and gateway1 are killed after 6\,s with 30 matches, with 40\,ms delay between the store nodes so that an acknowledgement can overtake the replication; in a third scenario two of three store nodes are down for 10\,s. This scenario uses the think times of the trace divided by five, because without think times every match reaches the gateway's own decisions (coin toss, end of the redraw) several times per second, and these always need two replicas. \todo{result in one sentence.}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=0.85\columnwidth]{figures/crash.pdf}}
+\caption{Left: lost acknowledged moves per run (mean of 3 runs, about 30\,000 moves each). Right: longest stall when two of three store nodes are down for 10\,s.}
+\label{fig:crash}
+\end{figure}
+
+\todo{Analysis after the AWS runs.}
+
+\subsection{Experiment 4: Elasticity}
+\textbf{Overview.} We test whether the cluster stays available while nodes join and leave. With 24 matches, store4 joins after 10\,s, store5 after 30\,s, and store5 leaves again after 50\,s. \todo{result in one sentence, keys and bytes moved.}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=0.85\columnwidth]{figures/elastic.pdf}}
+\caption{Throughput and p99 commit latency per second while nodes join and leave (grey: duration of the membership change).}
+\label{fig:elastic}
+\end{figure}
+
+\todo{Analysis after the AWS runs.}
+
+\subsection{Discussion}
+\todo{Trade-offs: when each variant wins, where it struggles, and why.}
 
 \section{Conclusions}
 % WRITING & DRAFTING GUIDELINES (Target: ~0.5 page):
