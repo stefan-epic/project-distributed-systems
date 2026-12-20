@@ -107,7 +107,7 @@ Our contributions are:
 \end{itemize}
 
 Section~\ref{sec:related} discusses related work.
-Section~\ref{sec:design} describes the system model, the architecture and the two compared variants.
+Section~\ref{sec:design} describes the system model and the architecture, Section~\ref{sec:method} the two compared variants.
 Section~\ref{sec:impl} describes the implementation and the reasons for the main technology choices, Section~\ref{sec:eval} the evaluation setup on AWS, and Section~\ref{sec:results} four experiments.
 
 \begin{figure}[htbp]
@@ -137,7 +137,7 @@ Our Variant~B acknowledges like \texttt{acks=1} but closes this gap with the cli
 Our variant uses the game clients as part of the durability argument.
 This only works because in a turn-based game both clients receive every move, so a move that is missing on the server side can be restored from either player.
 
-\section{System Design and Component Research}\label{sec:design}
+\section{System Architecture}\label{sec:design}
 
 \subsection{System Model and Assumptions}
 
@@ -227,28 +227,43 @@ The gateways know each other from a static list in their configuration and check
 If a gateway fails, the others stop counting it after two missed checks, and its sessions are assigned to the remaining gateways. The clients reconnect to the next gateway of their list, which retrieves the session data and move history from the store and takes the session over (Section~\ref{sec:impl}).
 Unlike planned in MS1, the gateway list is not taken from the store's membership: a static list is simpler and sufficient for a fixed set of gateways. If two gateways briefly disagree about which gateways are reachable, both may serve the same session; the owner epoch ensures that only the gateway that took the session over last can append to its log.
 
-\subsection{Component Research and Design Alternatives}
+\section{Method: Research Variants}\label{sec:method}
 
-The main research component compares two replication strategies. Both use three replicas ($N=3$), but differ in how many replicas must store a move before it is acknowledged.
+The researched component is the replication of the move log. We compare two strategies. Both use three replicas ($N=3$), but differ in how many replicas must store a move before it is acknowledged.
 
 \textbf{Research question.} Can client-assisted durability protect acknowledged moves as well as strict quorum replication while lowering the tail latency of move commits, and in which failure scenarios does it lose moves?
 
-\paragraph{Variant A: Strict Quorum Replication}
+\subsection{Variant A: Strict Quorum Replication}
 
 In the baseline approach, a move is acknowledged after two replicas confirm the write ($W=2$). During recovery, reads also contact two replicas ($R=2$). Since $R+W>N$, every read quorum overlaps with every acknowledged write quorum.
 
 This approach provides strong protection against data loss after a single replica failure. However, the gateway must wait for two replica responses before acknowledging a move.
 As additional reference points, we also run Variant A with $W=1$ (fast, but without protection against losing acknowledged moves) and with $W=3$ (all replicas on the critical path). These settings use the same code and only change the parameter $W$ for moves; session data and fences always use $R=W=2$.
 
-\paragraph{Variant B: Client-Assisted Durability}
+\subsection{Variant B: Client-Assisted Durability}
 
 In this approach, a move is initially acknowledged after one replica stores it ($W=1$). The other replicas are updated in the background. Until two replicas have stored the move, the sender and, once the move is delivered, the opponent keep it in their local buffers. Once this condition is met, the gateway sends a \texttt{dack(seq)} message, allowing the clients to remove the move from their buffers.
 
 Session data, fences, and messages to which the gateway adds a decision of its own (coin toss, start after the redraw) still require two replicas, because no client could restore them.
 If the second replica is not reached, the gateway writes the move again until two replicas have it.
-If the gateway itself fails, the new gateway reads the log from two replicas and asks both clients for their buffers. It puts missing moves back at their old sequence numbers and writes every entry after the last known \texttt{dack} with $W=2$. Only then does the session continue. If one of the players does not return within 20\,s, the session is deleted, as after any other disconnect.
 
-\paragraph{Formal model}
+Unlike planned in MS1, the buffer is not kept in the browser's local storage: a reload ends the session for that player anyway, because the game state exists only in the page.
+
+This approach is expected to reduce acknowledgement latency because it does not wait for a second replica response. In exchange, it requires changes to the client, makes resuming a session more complex, and does not fully exclude data loss in the correlated failure described above.
+
+If one of the players does not return within 20\,s after a gateway failure, the session is deleted, as after any other disconnect. Otherwise, the new gateway takes the session $s$ over as follows:
+\begin{algorithmic}[1]
+\STATE raise the owner epoch of $s$ and fence its log, so older gateways can no longer append
+\STATE $L \leftarrow$ log of $s$, read with $R=2$
+\STATE send \texttt{sync} to both clients; receive their buffers $B_1, B_2$ and last \texttt{dack} values $d_1, d_2$
+\FOR{each $e \in B_1 \cup B_2$ whose sender and client id are not in $L$}
+\STATE put $e$ into $L$ at its sequence number, or at the end if that number is taken
+\ENDFOR
+\STATE append every entry of $L$ after $\max(d_1, d_2)$ again with $W=2$
+\STATE send each client the entries it has not seen; the session continues
+\end{algorithmic}
+
+\subsection{Formal Model}
 For a move $m$, let $S(m)$ be the set of replicas that store it, $C(m)$ the set of clients that buffer it, and $g(m)$ true while the gateway that acknowledged it runs.
 A move counts as \emph{durable} once $|S(m)|\ge 2$; the gateway then sends \texttt{dack}.
 Variant~A acknowledges $m$ only when $|S(m)|\ge W$. With $W=2$, every acknowledged move is durable, and every read quorum ($R=2$) contains a replica of it.
@@ -265,11 +280,7 @@ Variant~A with $W=1$ is lost already when the one replica fails, since its clien
 The coordinator sends every write to the three replicas of the key, itself included, in parallel. If their answer times are $t_{(1)}\le t_{(2)}\le t_{(3)}$, the commit latency of a move is one round trip between gateway and coordinator plus $t_{(W)}$ in Variant~A and plus $t_{(1)}$ in Variant~B.
 A slow replica therefore delays Variant~A with $W=2$ as soon as fewer than two replicas are fast, while Variant~B waits for the fastest one only (Experiment~2).
 
-Unlike planned in MS1, the buffer is not kept in the browser's local storage: a reload ends the session for that player anyway, because the game state exists only in the page.
-
-This approach is expected to reduce acknowledgement latency because it does not wait for a second replica response. In exchange, it requires changes to the client, makes resuming a session more complex, and does not fully exclude data loss in the correlated failure described above.
-
-\paragraph{Trade-offs}
+\subsection{Trade-offs}
 
 The two approaches represent a trade-off between durability and latency. Variant A relies on replica acknowledgements before confirming a move, while Variant B temporarily relies on client buffers to reduce the acknowledgement delay.
 
