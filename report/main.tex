@@ -128,6 +128,11 @@ Dynamo~\cite{decandia2007dynamo} adds \emph{virtual nodes} (several ring positio
 Dynamo~\cite{decandia2007dynamo} lets the application choose $N$, $R$ and $W$, and uses read repair and hinted hand-off to bring replicas up to date after failures; this leaderless design is our baseline.
 PACELC~\cite{abadi2012pacelc} explains why such systems offer weak settings at all: a smaller quorum gives up consistency in exchange for lower latency, also when no partition occurs.
 
+\textbf{Leader-based replication.} Raft~\cite{ongaro2014raft} orders all writes through an elected leader and commits an entry once a majority of replicas has it; terms reject messages of an outdated leader.
+We need no consensus because a single gateway orders the moves of a session, but our owner epoch plays the role of the term.
+Kafka~\cite{kafkadocs} exposes the same trade-off as our variants to producers: with \texttt{acks=1} the partition leader acknowledges a record before its followers have copied it, so the record is lost if the leader fails first; with \texttt{acks=all} it waits for all in-sync replicas.
+Our Variant~B acknowledges like \texttt{acks=1} but closes this gap with the client buffers.
+
 \textbf{Difference to our work.} General-purpose stores treat clients as stateless.
 Our variant uses the game clients as part of the durability argument.
 This only works because in a turn-based game both clients receive every move, so a move that is missing on the server side can be restored from either player.
@@ -243,8 +248,23 @@ Session data, fences, and messages to which the gateway adds a decision of its o
 If the second replica is not reached, the gateway writes the move again until two replicas have it.
 If the gateway itself fails, the new gateway reads the log from two replicas and asks both clients for their buffers. It puts missing moves back at their old sequence numbers and writes every entry after the last known \texttt{dack} with $W=2$. Only then does the session continue. If one of the players does not return within 20\,s, the session is deleted, as after any other disconnect.
 
-The variant maintains the following invariant: every acknowledged move is stored either on at least two replicas, or on one replica and in the buffer of at least one client; while the gateway runs, it holds the move as well.
-A move is therefore lost only if all of this happens before the background replication completes: the single replica holding it fails, the gateway fails, and both clients lose their buffers, for example because both players reload the page.
+\paragraph{Formal model}
+For a move $m$, let $S(m)$ be the set of replicas that store it, $C(m)$ the set of clients that buffer it, and $g(m)$ true while the gateway that acknowledged it runs.
+A move counts as \emph{durable} once $|S(m)|\ge 2$; the gateway then sends \texttt{dack}.
+Variant~A acknowledges $m$ only when $|S(m)|\ge W$. With $W=2$, every acknowledged move is durable, and every read quorum ($R=2$) contains a replica of it.
+Variant~B acknowledges when $|S(m)|\ge 1$ and maintains the invariant
+\begin{equation}
+|S(m)|\ge 2 \;\lor\; \bigl(|S(m)|\ge 1 \land (C(m)\neq\emptyset \lor g(m))\bigr)
+\label{eq:inv}
+\end{equation}
+for every acknowledged move.
+It holds when the move is acknowledged, because the sender buffers it until \texttt{dack}, and the gateway retries the second write as long as it runs.
+An acknowledged move is therefore lost only if, before it becomes durable, the one replica in $S(m)$ fails, the gateway fails, and both clients lose their buffers.
+Variant~A with $W=1$ is lost already when the one replica fails, since its clients keep nothing.
+
+The coordinator sends every write to the three replicas of the key, itself included, in parallel. If their answer times are $t_{(1)}\le t_{(2)}\le t_{(3)}$, the commit latency of a move is one round trip between gateway and coordinator plus $t_{(W)}$ in Variant~A and plus $t_{(1)}$ in Variant~B.
+A slow replica therefore delays Variant~A with $W=2$ as soon as fewer than two replicas are fast, while Variant~B waits for the fastest one only (Experiment~2).
+
 Unlike planned in MS1, the buffer is not kept in the browser's local storage: a reload ends the session for that player anyway, because the game state exists only in the page.
 
 This approach is expected to reduce acknowledgement latency because it does not wait for a second replica response. In exchange, it requires changes to the client, makes resuming a session more complex, and does not fully exclude data loss in the correlated failure described above.
@@ -286,7 +306,7 @@ Language & TypeScript on Node.js~24 & The original server is Node.js, so the gat
 Protocols & WebSocket/JSON, HTTP/JSON & The game already speaks JSON over WebSockets. With moves of about 100\,bytes, \texttt{fsync} and network round trips dominate the latency, so a binary RPC framework such as gRPC would add code generation without a measurable gain. A streamed HTTP answer is enough for the two-stage append of Variant~B. \\
 Storage engine & In-memory map with own write-ahead log & The task requires building the store, and move logs are append-only, so a log with group commit is the natural format. An embedded engine such as RocksDB would replace the component we study. \\
 Partitioning & Consistent hashing, 64 virtual nodes & A join or leave moves only the keys of the affected ring segments; with hashing modulo the node count almost every key would move. Virtual nodes spread the load evenly~\cite{decandia2007dynamo}. \\
-Replication & Leaderless quorums (Dynamo style) & $W$ can be chosen per request, which both variants need. Raft sends every write through a leader and always waits for a majority, so it cannot express an acknowledgement after one replica, and a leader failure stops all writes until an election. \\
+Replication & Leaderless quorums (Dynamo style) & $W$ can be chosen per request, which both variants need. Raft~\cite{ongaro2014raft} sends every write through a leader and always waits for a majority, so it cannot express an acknowledgement after one replica, and a leader failure stops all writes until an election. \\
 Gateway assignment & Rendezvous hashing over a static list & Every gateway computes the owner of a session itself, without a coordination service. ZooKeeper (as in Exercise~5) would be one more component that has to stay available, for only two gateways. \\
 Deployment & Docker Compose; Terraform with one EC2 instance per service & The same images run locally and on AWS. Terraform builds and removes the whole cluster with one command, as in Exercises~1 and~5. ECS or Kubernetes would add an orchestrator and much more configuration without a benefit for a fixed set of eight containers. \\
 Fault injection & \texttt{SIGKILL}, \texttt{tc netem} & A killed container is a real fail-stop crash, and \texttt{netem} delays packets in the kernel, so the code under test is not changed. \\
